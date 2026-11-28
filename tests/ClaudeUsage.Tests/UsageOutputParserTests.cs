@@ -208,6 +208,22 @@ public sealed class UsageOutputParserTests
     {
         var ex = Assert.Throws<UsageParseException>(() => UsageOutputParser.Parse(text, s_now));
         Assert.Equal(text, ex.RawText);
+        Assert.False(ex.IsCostSummary);
+    }
+
+    [Fact]
+    public void Cost_summary_instead_of_plan_usage_throws_an_explanatory_error()
+    {
+        // What /usage prints when claude runs on an API key or setup-token instead of the claude.ai login.
+        const string text = "Estimated cost:        $0.0000\nTotal duration (API):  0s\nTotal duration (wall): 0s\n" +
+            "Total code changes:    0 lines added, 0 lines removed\nUsage:                 0 input, 0 output, 0 cache read, 0 cache write";
+
+        var ex = Assert.Throws<UsageParseException>(() => UsageOutputParser.Parse(text, s_now));
+
+        Assert.True(ex.IsCostSummary);
+        Assert.StartsWith("No plan usage:", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("/login", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(text, ex.RawText);
     }
 
     [Fact]

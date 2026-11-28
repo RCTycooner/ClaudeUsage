@@ -82,6 +82,22 @@ public sealed class UsagePollerTests
         Assert.NotNull(failure);
         Assert.Equal("Not logged in. Run claude /login.", failure.RawText);
         Assert.IsType<UsageParseException>(failure.Error);
+        Assert.Equal("Could not parse /usage output.", failure.Message);
+    }
+
+    [Fact]
+    public async Task Cost_summary_raises_Failed_with_the_explanatory_message()
+    {
+        var source = new GatedSource("Estimated cost:        $0.0000\nTotal duration (API):  0s");
+        source.Release();
+        using var poller = CreatePoller(source);
+        UsagePollFailure? failure = null;
+        poller.Failed += (_, f) => failure = f;
+
+        await poller.RefreshNowAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(failure);
+        Assert.StartsWith("No plan usage:", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

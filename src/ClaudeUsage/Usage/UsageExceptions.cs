@@ -39,4 +39,10 @@ public sealed class UsageParseException : Exception
     }
 
     public string RawText { get; init; } = "";
+
+    /// <summary>
+    /// The text is Claude Code's session cost summary rather than plan usage: claude is not using a claude.ai login
+    /// (an API key or setup-token takes precedence, or it is not logged in). <see cref="Exception.Message"/> says so.
+    /// </summary>
+    public bool IsCostSummary { get; init; }
 }

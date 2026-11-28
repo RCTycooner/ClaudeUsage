@@ -188,7 +188,7 @@ public sealed class UsagePoller : IDisposable
         }
         catch (UsageParseException ex)
         {
-            failure = new UsagePollFailure(_clock(), "Could not parse /usage output.", ex.RawText, ex);
+            failure = new UsagePollFailure(_clock(), ex.IsCostSummary ? ex.Message : "Could not parse /usage output.", ex.RawText, ex);
         }
 #pragma warning disable CA1031 // A poll must never take down the timer loop; anything unexpected is reported as a failure.
         catch (Exception ex)
