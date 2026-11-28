@@ -54,6 +54,15 @@ public static partial class UsageOutputParser
 
         if (session is null && week is null && modelWeek is null)
         {
+            if (CostSummaryRegex().IsMatch(text))
+            {
+                throw new UsageParseException(
+                    "No plan usage: claude is not using a claude.ai login.\n" +
+                    "/usage printed the session cost summary, which happens when an API key or setup-token takes " +
+                    "precedence or claude is not logged in. Run claude and /login.")
+                { RawText = text, IsCostSummary = true };
+            }
+
             throw new UsageParseException("Could not find any usage lines in the /usage output.") { RawText = text };
         }
 
@@ -196,4 +205,8 @@ public static partial class UsageOutputParser
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
+
+    // First line of the session cost summary: "Estimated cost:        $0.0000".
+    [GeneratedRegex(@"^\s*Estimated\s+cost\s*:", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex CostSummaryRegex();
 }

@@ -162,11 +162,27 @@ public sealed class ClaudeCliUsageSource : IUsageSource
     }
 
     /// <summary>
-    /// <see cref="RemoveSessionVariables"/>, plus disabling the auto-updater for these short-lived runs.
+    /// Credentials that take precedence over the claude.ai login. With any of them set, /usage prints the session
+    /// cost summary instead of plan usage, so the widget's own runs drop them (a user may set one globally, e.g. a
+    /// <c>claude setup-token</c> token for another tool).
+    /// </summary>
+    private static readonly string[] s_credentialVariables = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+    /// <summary>
+    /// <see cref="RemoveSessionVariables"/>, plus removing credentials that override the claude.ai login and
+    /// disabling the auto-updater for these short-lived runs.
     /// </summary>
     public static void SanitizeEnvironment(IDictionary<string, string?> environment)
     {
         RemoveSessionVariables(environment);
+        foreach (var name in environment.Keys.ToList())
+        {
+            if (s_credentialVariables.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                environment.Remove(name);
+            }
+        }
+
         environment["DISABLE_AUTOUPDATER"] = "1";
     }
 

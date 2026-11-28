@@ -114,6 +114,39 @@ public sealed class ClaudeCliUsageSourceTests
     }
 
     [Fact]
+    public void SanitizeEnvironment_removes_credentials_that_override_the_claude_ai_login()
+    {
+        // A user-level CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) or API key takes precedence over the /login
+        // credentials, and with it /usage prints the session cost summary instead of plan usage.
+        var env = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-ant-oat01-x",
+            ["ANTHROPIC_API_KEY"] = "sk-ant-api03-x",
+            ["anthropic_auth_token"] = "bearer",
+            ["ANTHROPIC_MODEL"] = "fable",
+            ["PATH"] = @"C:\Windows",
+        };
+
+        ClaudeCliUsageSource.SanitizeEnvironment(env);
+
+        Assert.Equal(["ANTHROPIC_MODEL", "DISABLE_AUTOUPDATER", "PATH"], env.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void RemoveSessionVariables_keeps_credentials()
+    {
+        var env = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-ant-oat01-x",
+            ["ANTHROPIC_API_KEY"] = "sk-ant-api03-x",
+        };
+
+        ClaudeCliUsageSource.RemoveSessionVariables(env);
+
+        Assert.Equal(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], env.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void CreateStartInfo_runs_exe_directly()
     {
         var psi = ClaudeCliUsageSource.CreateStartInfo(@"C:\Users\me\.local\bin\claude.exe", @"C:\data");

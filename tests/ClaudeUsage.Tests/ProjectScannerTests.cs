@@ -114,6 +114,23 @@ public sealed class ProjectScannerTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Launcher_passes_on_credential_variables()
+    {
+        // Only the widget's own /usage and /insights runs drop these; a project session keeps the user's setup.
+        Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-x");
+        try
+        {
+            var psi = ProjectLauncher.CreateStartInfo(@"D:\Git\Othello");
+
+            Assert.Equal("sk-ant-oat01-x", psi.Environment["CLAUDE_CODE_OAUTH_TOKEN"]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", null);
+        }
+    }
+
     private string AddProject(string relative)
     {
         string dir = Path.Combine(_root, relative);
