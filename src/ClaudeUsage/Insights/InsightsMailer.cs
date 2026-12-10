@@ -18,6 +18,7 @@ public sealed class InsightsMailer : IDisposable
     private readonly IInsightsReportSource _reports;
     private readonly IMailSender _mail;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly string? _profileName;
     private readonly CancellationTokenSource _cts = new();
     private DateTimeOffset? _attempted;
     private DateTimeOffset _retryAt;
@@ -29,11 +30,16 @@ public sealed class InsightsMailer : IDisposable
     private UsageBucket? _week;
     private UsageBucket? _weekBefore;
 
-    public InsightsMailer(IInsightsReportSource reports, IMailSender mail, Func<DateTimeOffset>? clock = null)
+    /// <param name="reports">Makes the report.</param>
+    /// <param name="mail">Sends it.</param>
+    /// <param name="clock">The current time.</param>
+    /// <param name="profileName">Named in the subject when the app watches several profiles; null leaves it out.</param>
+    public InsightsMailer(IInsightsReportSource reports, IMailSender mail, Func<DateTimeOffset>? clock = null, string? profileName = null)
     {
         _reports = reports;
         _mail = mail;
         _clock = clock ?? (() => DateTimeOffset.Now);
+        _profileName = profileName;
     }
 
     /// <summary>
@@ -77,7 +83,7 @@ public sealed class InsightsMailer : IDisposable
                 token.ThrowIfCancellationRequested();
             }
 
-            await _mail.SendAsync(email!.Trim(), Subject(reset), Body(EndedWeek(reset), reset), report);
+            await _mail.SendAsync(email!.Trim(), Subject(reset, _profileName), Body(EndedWeek(reset), reset), report);
         }
         catch (InsightsException)
         {
@@ -131,8 +137,10 @@ public sealed class InsightsMailer : IDisposable
         // The CTS is not disposed: the run may still observe its token while it unwinds.
     }
 
-    public static string Subject(DateTimeOffset reset) =>
-        $"Claude Code insights, week to {reset.ToLocalTime().ToString("ddd d MMM", CultureInfo.CurrentCulture)}";
+    /// <param name="reset">The weekly reset the report is for.</param>
+    /// <param name="profileName">The profile the report is for, when there are several; null leaves it out.</param>
+    public static string Subject(DateTimeOffset reset, string? profileName = null) =>
+        $"Claude Code insights{(string.IsNullOrWhiteSpace(profileName) ? "" : $" ({profileName.Trim()})")}, week to {reset.ToLocalTime().ToString("ddd d MMM", CultureInfo.CurrentCulture)}";
 
     /// <param name="week">The week that ended at <paramref name="reset"/>, as last seen; null leaves out the percentage.</param>
     public static string Body(UsageBucket? week, DateTimeOffset reset)

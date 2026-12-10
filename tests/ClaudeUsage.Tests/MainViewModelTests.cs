@@ -1,3 +1,4 @@
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Storage;
 using ClaudeUsage.UI;
 using ClaudeUsage.Usage;
@@ -40,7 +41,7 @@ public sealed class MainViewModelTests
     [Fact]
     public void Row_formats_percent_bar_and_countdown()
     {
-        var row = new BucketRow("Week", Palette.WeekSeries);
+        var row = new BucketRow("Week", Palette.ProfileColor(0));
 
         row.Update(new UsageBucket(130, s_now.AddHours(38)), s_now);
 
@@ -53,7 +54,7 @@ public sealed class MainViewModelTests
     [Fact]
     public void Missing_bucket_shows_a_dash()
     {
-        var row = new BucketRow("Fable week", Palette.ModelSeries);
+        var row = new BucketRow("Fable week", Palette.ProfileColor(0));
         row.Update(new UsageBucket(50, null), s_now);
 
         row.Update(null, s_now);
@@ -71,10 +72,10 @@ public sealed class MainViewModelTests
 
         state.SetSnapshot(Snapshot(3, 17, null), []);
 
-        Assert.Equal(["Session", "Week", "Model week"], vm.Rows.Select(r => r.Label));
-        Assert.Equal("3 %", vm.Session.PercentText);
-        Assert.Equal("resets in 4h 55m", vm.Session.Countdown);
-        Assert.Equal("—", vm.ModelWeek.PercentText);
+        Assert.Equal(["Session", "Week", "Model week"], vm.Sections[0].Rows.Select(r => r.Label));
+        Assert.Equal("3 %", vm.Sections[0].Session.PercentText);
+        Assert.Equal("resets in 4h 55m", vm.Sections[0].Session.Countdown);
+        Assert.Equal("—", vm.Sections[0].ModelWeek.PercentText);
         Assert.Equal("updated 12 s ago", vm.FooterText);
         Assert.False(vm.IsError);
         Assert.Equal("", vm.FooterHint);
@@ -88,8 +89,8 @@ public sealed class MainViewModelTests
 
         state.SetSnapshot(Snapshot(3, 17, 40) with { ModelName = "Opus" }, []);
 
-        Assert.Equal("Opus week", vm.ModelWeek.Label);
-        Assert.Equal("40 %", vm.ModelWeek.PercentText);
+        Assert.Equal("Opus week", vm.Sections[0].ModelWeek.Label);
+        Assert.Equal("40 %", vm.Sections[0].ModelWeek.PercentText);
     }
 
     [Fact]
@@ -104,7 +105,7 @@ public sealed class MainViewModelTests
         vm.Refresh();
 
         Assert.Equal("updated 5 min ago", vm.FooterText);
-        Assert.Equal("resets in 4h 50m", vm.Session.Countdown);
+        Assert.Equal("resets in 4h 50m", vm.Sections[0].Session.Countdown);
     }
 
     [Fact]
@@ -114,14 +115,14 @@ public sealed class MainViewModelTests
         var state = new UsageState();
         var vm = new MainViewModel(state, () => now);
         state.SetSnapshot(Snapshot(3, 17, 22), []);
-        var samples = vm.Samples;
+        var samples = vm.Series[0].Samples;
         Assert.Equal(s_now, vm.Now);
 
         // Timer tick: text only, the chart keeps its window.
         now = now.AddMinutes(5);
         vm.Refresh();
         Assert.Equal(s_now, vm.Now);
-        Assert.Same(samples, vm.Samples);
+        Assert.Same(samples, vm.Series[0].Samples);
 
         // A failed poll brings no data either.
         state.SetFailure(new UsagePollFailure(now, "boom", null, new InvalidOperationException()));
@@ -131,7 +132,7 @@ public sealed class MainViewModelTests
         var history = new List<UsageSample>();
         state.SetSnapshot(Snapshot(4, 17, 22), history);
         Assert.Equal(now, vm.Now);
-        Assert.Same(history, vm.Samples);
+        Assert.Same(history, vm.Series[0].Samples);
     }
 
     [Fact]
@@ -152,7 +153,7 @@ public sealed class MainViewModelTests
         Assert.True(vm.CanCopy);
         Assert.Equal("Could not parse /usage output.", vm.FooterText);
         Assert.Equal(FooterFormat.CopyHint, vm.FooterHint);
-        Assert.Equal("3 %", vm.Session.PercentText);
+        Assert.Equal("3 %", vm.Sections[0].Session.PercentText);
 
         vm.CopyRawText();
 
@@ -195,7 +196,7 @@ public sealed class MainViewModelTests
 
         state.SetSnapshot(Snapshot(3, 17, 22), history);
 
-        Assert.Same(history, vm.Samples);
+        Assert.Same(history, vm.Series[0].Samples);
     }
 
     [Theory]
@@ -215,6 +216,90 @@ public sealed class MainViewModelTests
     public void Footer_without_data_is_waiting()
     {
         Assert.Equal(FooterFormat.Waiting, FooterFormat.Updated(null, s_now));
+    }
+
+    [Fact]
+    public void One_section_per_profile_with_headers_only_when_there_are_several()
+    {
+        var a = new UsageState();
+        var b = new UsageState();
+        var single = new MainViewModel([new ProfileUsage(new ClaudeProfile("A", @"C:\a"), a, 0)], () => s_now);
+        var vm = new MainViewModel(
+            [new ProfileUsage(new ClaudeProfile("A", @"C:\a"), a, 0), new ProfileUsage(new ClaudeProfile("B", @"C:\b"), b, 1)], () => s_now);
+
+        a.SetSnapshot(Snapshot(3, 17, 22), []);
+        b.SetSnapshot(Snapshot(50, 60, null), []);
+
+        Assert.False(single.ShowSectionHeaders);
+        Assert.True(vm.ShowSectionHeaders);
+        Assert.Equal(["A", "B"], vm.Sections.Select(s => s.Name));
+        Assert.Equal("3 %", vm.Sections[0].Session.PercentText);
+        Assert.Equal("50 %", vm.Sections[1].Session.PercentText);
+        Assert.Equal("—", vm.Sections[1].ModelWeek.PercentText);
+        Assert.NotSame(vm.Sections[0].Session.Swatch, vm.Sections[1].Session.Swatch);
+    }
+
+    [Fact]
+    public void Chart_has_a_series_per_profile_and_moves_when_any_profile_gets_data()
+    {
+        var now = s_now;
+        var a = new UsageState();
+        var b = new UsageState();
+        var vm = new MainViewModel(
+            [new ProfileUsage(new ClaudeProfile("A", @"C:\a"), a, 0), new ProfileUsage(new ClaudeProfile("B", @"C:\b"), b, 1)], () => now);
+        var historyA = new List<UsageSample>();
+        var historyB = new List<UsageSample>();
+        a.SetSnapshot(Snapshot(3, 17, 22), historyA);
+
+        now = now.AddMinutes(1);
+        b.SetSnapshot(Snapshot(5, 6, 7), historyB);
+
+        Assert.Equal(now, vm.Now);
+        Assert.Equal([("A", 0), ("B", 1)], vm.Series.Select(s => (s.Name, s.Slot)));
+        Assert.Same(historyA, vm.Series[0].Samples);
+        Assert.Same(historyB, vm.Series[1].Samples);
+    }
+
+    [Fact]
+    public void Footer_names_the_profile_whose_poll_failed_and_copies_its_output()
+    {
+        string? copied = null;
+        var a = new UsageState();
+        var b = new UsageState();
+        var vm = new MainViewModel(
+            [new ProfileUsage(new ClaudeProfile("A", @"C:\a"), a, 0), new ProfileUsage(new ClaudeProfile("B", @"C:\b"), b, 1)],
+            () => s_now,
+            text =>
+            {
+                copied = text;
+                return true;
+            });
+        a.SetSnapshot(Snapshot(3, 17, 22), []);
+        b.SetSnapshot(Snapshot(3, 17, 22) with { Taken = s_now.AddMinutes(-3) }, []);
+        Assert.Equal("updated 3 min ago", vm.FooterText);
+
+        b.SetFailure(new UsagePollFailure(s_now, "Could not parse /usage output.", "garbled", new InvalidOperationException()));
+
+        Assert.True(vm.IsError);
+        Assert.Equal("B: Could not parse /usage output.", vm.FooterText);
+        vm.CopyRawText();
+        Assert.Equal("garbled", copied);
+    }
+
+    [Fact]
+    public void SetProfiles_replaces_the_sections_and_stops_following_the_old_states()
+    {
+        var a = new UsageState();
+        var b = new UsageState();
+        var vm = new MainViewModel([new ProfileUsage(new ClaudeProfile("A", @"C:\a"), a, 0)], () => s_now);
+
+        vm.SetProfiles([new ProfileUsage(new ClaudeProfile("B", @"C:\b"), b, 0)]);
+        a.SetFailure(new UsagePollFailure(s_now, "old profile", null, new InvalidOperationException()));
+        b.SetSnapshot(Snapshot(9, 17, 22), []);
+
+        Assert.Equal("B", Assert.Single(vm.Sections).Name);
+        Assert.False(vm.IsError);
+        Assert.Equal("9 %", vm.Sections[0].Session.PercentText);
     }
 
     [Fact]

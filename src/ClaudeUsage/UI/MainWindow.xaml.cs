@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Projects;
 using ClaudeUsage.Storage;
 using ClaudeUsage.Tray;
@@ -90,9 +91,9 @@ public partial class MainWindow : Window
     /// Records the weekly reset the insights report was mailed for and saves straight away: a save lost to a crash
     /// would mail the report again on the next start.
     /// </summary>
-    public void SetInsightsSentFor(DateTimeOffset reset)
+    public void SetInsightsSentFor(ClaudeProfile profile, IReadOnlyList<ClaudeProfile> profiles, DateTimeOffset reset)
     {
-        _settings = _settings with { InsightsSentFor = reset };
+        _settings = _settings.WithInsightsSentFor(profile, profiles, reset);
         SaveNow();
     }
 
@@ -145,21 +146,24 @@ public partial class MainWindow : Window
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Hide();
 
-    /// <summary>Drops down the project list under the button; built on each click so it is never stale.</summary>
+    /// <summary>
+    /// Drops down the projects under the button, a submenu per profile (a flat list with only one); built on each
+    /// click so it is never stale.
+    /// </summary>
     private void OnProjectsClick(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = PlacementMode.Bottom };
-        if (_projects.Projects is not { Count: > 0 } projects)
+        var groups = _projects.Groups;
+        if (groups is [var only])
         {
-            menu.Items.Add(new MenuItem { Header = _projects.EmptyText, IsEnabled = false });
+            AddProjectItems(menu.Items, only);
         }
         else
         {
-            foreach (var project in projects)
+            foreach (var group in groups)
             {
-                // "_" would otherwise mark the next letter as the access key.
-                var item = new MenuItem { Header = project.Name.Replace("_", "__", StringComparison.Ordinal), ToolTip = project.Directory };
-                item.Click += (_, _) => OpenProjectRequested?.Invoke(this, project);
+                var item = new MenuItem { Header = MenuText(group.Profile.Name), ToolTip = group.Profile.ConfigDir };
+                AddProjectItems(item.Items, group);
                 menu.Items.Add(item);
             }
         }
@@ -170,6 +174,25 @@ public partial class MainWindow : Window
         menu.Items.Add(rescan);
 
         menu.IsOpen = true;
+    }
+
+    // "_" would otherwise mark the next letter as the access key.
+    private static string MenuText(string text) => text.Replace("_", "__", StringComparison.Ordinal);
+
+    private void AddProjectItems(ItemCollection items, ProjectGroup group)
+    {
+        if (group.Projects.Count == 0)
+        {
+            items.Add(new MenuItem { Header = MenuText(group.EmptyText), IsEnabled = false });
+            return;
+        }
+
+        foreach (var project in group.Projects)
+        {
+            var item = new MenuItem { Header = MenuText(project.Name), ToolTip = project.Directory };
+            item.Click += (_, _) => OpenProjectRequested?.Invoke(this, project);
+            items.Add(item);
+        }
     }
 
     /// <summary>Toggles the history window: opens it, or closes the open one.</summary>

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Claude usage settings"
-        Width="460"
+        Width="580"
         SizeToContent="Height"
         ResizeMode="NoResize"
         Background="#FF1F1F23"
@@ -97,6 +97,89 @@
                 </Setter>
             </Style>
 
+            <!-- Flat drop-down in the panel colours. -->
+            <Style TargetType="ComboBox">
+                <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Height" Value="26" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ComboBox">
+                            <Grid>
+                                <ToggleButton Focusable="False" ClickMode="Press"
+                                              IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="Bd" Background="{StaticResource Track}" BorderThickness="1"
+                                                    BorderBrush="{StaticResource PanelBorder}" CornerRadius="6">
+                                                <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="9"
+                                                           Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <ContentPresenter IsHitTestVisible="False" Margin="8,0,24,0" VerticalAlignment="Center"
+                                                  Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
+                                <Popup Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="None"
+                                       IsOpen="{TemplateBinding IsDropDownOpen}">
+                                    <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource PanelBorder}"
+                                            BorderThickness="1" CornerRadius="6" Margin="0,2,0,0" Padding="0,3"
+                                            MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                            MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                        </ScrollViewer>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style TargetType="ComboBoxItem">
+                <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ComboBoxItem">
+                            <Border x:Name="Bd" Background="Transparent" Padding="8,4">
+                                <ContentPresenter />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentWash}" />
+                                </Trigger>
+                                <Trigger Property="IsHighlighted" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource Hover}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="RemoveButton" TargetType="Button" BasedOn="{StaticResource HeaderButton}">
+                <Setter Property="Width" Value="26" />
+                <Setter Property="Height" Value="26" />
+                <Setter Property="FontSize" Value="10" />
+                <Setter Property="Content" Value="&#xE711;" />
+                <Setter Property="ToolTip" Value="Remove" />
+            </Style>
+
+            <Style x:Key="SectionLabel" TargetType="TextBlock" BasedOn="{StaticResource FieldLabel}">
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,16,0,2" />
+            </Style>
+
             <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource ChipButton}">
                 <Setter Property="Foreground" Value="{StaticResource Accent}" />
                 <Setter Property="Background" Value="{StaticResource AccentWash}" />
@@ -132,18 +215,75 @@
             </StackPanel>
             <TextBlock x:Name="RefreshMinutesHint" Style="{StaticResource Hint}" />
 
-            <TextBlock Style="{StaticResource FieldLabel}" Text="Projects folder" />
-            <DockPanel LastChildFill="True">
-                <Button DockPanel.Dock="Right" Style="{StaticResource ChipButton}" Margin="6,0,0,0" Content="Browse…"
-                        Click="OnBrowseRootClick" />
-                <TextBox x:Name="ProjectsRootBox" />
-            </DockPanel>
-            <TextBlock x:Name="ProjectsRootHint" Style="{StaticResource Hint}" />
-
-            <TextBlock Style="{StaticResource FieldLabel}" Text="Weekly insights email" />
-            <TextBox x:Name="InsightsEmailBox" />
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Claude profiles (subscriptions)" />
+            <ItemsControl ItemsSource="{Binding ProfileRows}" Focusable="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" ToolTip="Name shown in the widget and menus" />
+                            <TextBox Grid.Column="1" Margin="6,0,0,0" Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Claude Code config folder (CLAUDE_CONFIG_DIR)" />
+                            <Button Grid.Column="2" Style="{StaticResource ChipButton}" Margin="6,0,0,0" Content="Browse…"
+                                    Click="OnBrowseProfileClick" />
+                            <Button Grid.Column="3" Style="{StaticResource RemoveButton}" Click="OnRemoveProfileClick" />
+                            <TextBlock Grid.Row="1" Text="Insights to" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                                       VerticalAlignment="Center" Margin="2,4,0,0" />
+                            <TextBox Grid.Row="1" Grid.Column="1" Margin="6,4,0,0"
+                                     Text="{Binding InsightsEmail, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Address for this profile's weekly /insights report; blank turns it off" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                <Button Style="{StaticResource ChipButton}" Content="Add profile…" Click="OnAddProfileClick" />
+                <Button Style="{StaticResource ChipButton}" Content="Detect again" Click="OnDetectProfilesClick"
+                        ToolTip="Replace the list with the profiles found on this machine" />
+            </StackPanel>
             <TextBlock Style="{StaticResource Hint}"
-                       Text="Five minutes after the weekly limit resets, runs /insights and mails the report to this address through Outlook. Uses tokens. Leave blank to turn this off." />
+                       Text="Claude Code config folders, one per login. Found automatically as ~\.claude-&lt;name&gt; (or ~\.claude when there are none). Five minutes after a profile's weekly limit resets, its /insights report is made and mailed to its address through Outlook; this uses tokens." />
+
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Projects folders" />
+            <ItemsControl ItemsSource="{Binding FolderRows}" Focusable="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="130" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}" />
+                            <Button Grid.Column="1" Style="{StaticResource ChipButton}" Margin="6,0,0,0" Content="Browse…"
+                                    Click="OnBrowseFolderClick" />
+                            <ComboBox Grid.Column="2" Margin="6,0,0,0" ToolTip="The profile Claude Code starts with for these projects"
+                                      ItemsSource="{Binding DataContext.ProfileRows, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                      SelectedItem="{Binding Profile}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <Button Grid.Column="3" Style="{StaticResource RemoveButton}" Click="OnRemoveFolderClick" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Style="{StaticResource ChipButton}" Content="Add folder…" Margin="0,8,0,0" HorizontalAlignment="Left"
+                    Click="OnAddFolderClick" />
+            <TextBlock x:Name="ProjectsHint" Style="{StaticResource Hint}" />
 
             <CheckBox x:Name="TopmostBox" Content="Keep the widget on top of other windows" Margin="0,16,0,0" />
             <CheckBox x:Name="StartWithWindowsBox" Content="Start with Windows (in the tray)" />

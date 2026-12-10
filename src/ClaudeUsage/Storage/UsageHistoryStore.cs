@@ -67,10 +67,15 @@ public sealed class UsageHistoryStore
     private readonly SerialWriter _writer = new();
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
 
-    public UsageHistoryStore(string folder, TimeSpan? retention = null, Func<DateTimeOffset>? clock = null)
+    /// <param name="folder">Folder of the file.</param>
+    /// <param name="retention">How long samples are kept.</param>
+    /// <param name="clock">Clock for pruning.</param>
+    /// <param name="fileName">The file in <paramref name="folder"/>; one per account (see <see cref="HistoryFiles"/>).</param>
+    public UsageHistoryStore(
+        string folder, TimeSpan? retention = null, Func<DateTimeOffset>? clock = null, string fileName = HistoryFiles.LegacyFileName)
     {
         _folder = folder;
-        Path = System.IO.Path.Combine(folder, "history.jsonl");
+        Path = System.IO.Path.Combine(folder, fileName);
         _retention = retention ?? DefaultRetention;
         _clock = clock ?? (() => DateTimeOffset.Now);
     }

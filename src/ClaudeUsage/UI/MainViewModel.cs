@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Storage;
 using ClaudeUsage.Usage;
 
@@ -31,8 +32,11 @@ public abstract class ObservableObject : INotifyPropertyChanged
     protected void Raise(string? name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-/// <summary>One stats row: label with its chart colour, bar, "NN %", "resets in …" and where the bucket is heading.</summary>
-public sealed class BucketRow(string label, Brush swatch) : ObservableObject
+/// <summary>One stats row: label with its chart line, bar, "NN %", "resets in …" and where the bucket is heading.</summary>
+/// <param name="label">Row label.</param>
+/// <param name="swatch">The profile's colour.</param>
+/// <param name="kind">The bucket, which sets the swatch's line style as in the chart.</param>
+public sealed class BucketRow(string label, Brush swatch, UsageKind kind = UsageKind.Week) : ObservableObject
 {
     public const string Missing = "—";
 
@@ -49,6 +53,11 @@ public sealed class BucketRow(string label, Brush swatch) : ObservableObject
 
     /// <summary>Series colour; the swatch makes the rows double as the chart legend.</summary>
     public Brush Swatch { get; } = swatch;
+
+    /// <summary>Dash pattern of the swatch line, as the chart draws this bucket; null for solid.</summary>
+    public DoubleCollection? SwatchDash { get; } = Palette.DashFor(kind);
+
+    public double SwatchOpacity { get; } = Palette.OpacityFor(kind);
 
     public string PercentText { get => _percentText; private set => Set(ref _percentText, value); }
 
@@ -98,11 +107,69 @@ public sealed class BucketRow(string label, Brush swatch) : ObservableObject
     }
 }
 
+/// <summary>One series group of the chart: a profile's history, drawn in its colour.</summary>
+/// <param name="Name">The profile name, for the crosshair read-out.</param>
+/// <param name="Samples">The profile's history, oldest first.</param>
+/// <param name="Slot">The profile's colour slot (see <see cref="Palette.ProfileColor"/>).</param>
+public sealed record ChartSeries(string Name, IReadOnlyList<UsageSample> Samples, int Slot);
+
+/// <summary>A profile's block in the widget: its name and its three rows, which double as the chart legend.</summary>
+public sealed class ProfileSection : ObservableObject
+{
+    public ProfileSection(ProfileUsage usage)
+    {
+        ArgumentNullException.ThrowIfNull(usage);
+        Usage = usage;
+        var color = Palette.ProfileColor(usage.Slot);
+        Session = new BucketRow("Session", color, UsageKind.Session);
+        Week = new BucketRow("Week", color, UsageKind.Week);
+        ModelWeek = new BucketRow(UsageSnapshot.DefaultModelWeekLabel, color, UsageKind.ModelWeek);
+        Rows = [Session, Week, ModelWeek];
+    }
+
+    public ProfileUsage Usage { get; }
+
+    public string Name => Usage.Profile.Name;
+
+    public Brush Color => Palette.ProfileColor(Usage.Slot);
+
+    public BucketRow Session { get; }
+
+    public BucketRow Week { get; }
+
+    public BucketRow ModelWeek { get; }
+
+    public IReadOnlyList<BucketRow> Rows { get; }
+
+    internal UsageState State => Usage.State;
+
+    // The chart follows this snapshot; a different one in the state means a poll delivered new data.
+    internal UsageSnapshot? ChartSnapshot { get; set; }
+
+    internal bool ChartSet { get; set; }
+
+    // History samples within LimitForecast.WeeklyWindow of the last data refresh: a superset of what the weekly
+    // forecasts read at any later tick, so the timer does not rescan the whole history.
+    internal IReadOnlyList<UsageSample> Recent { get; set; } = [];
+
+    internal void Refresh(DateTimeOffset now)
+    {
+        var latest = State.Latest;
+        Session.Update(latest?.Session, now, LimitForecast.Session(latest?.Session, now));
+        Week.Update(latest?.Week, now, LimitForecast.Weekly(latest?.Week, Recent, s => s.Week, now));
+        ModelWeek.Update(latest?.ModelWeek, now, LimitForecast.Weekly(latest?.ModelWeek, Recent, s => s.ModelWeek, now));
+        if (latest is not null)
+        {
+            ModelWeek.Label = latest.ModelWeekLabel;
+        }
+    }
+}
+
 /// <summary>
-/// Window view model over <see cref="UsageState"/>. The chart (<see cref="Samples"/>, <see cref="Now"/>) only moves
-/// when a poll delivers a new snapshot: the widget window is layered (transparent, drop shadow), so every chart
-/// redraw is costly. The countdowns, forecasts and "updated … ago" footer are text and are re-rendered on a 15 s
-/// timer, so they stay current between polls and while polls fail.
+/// Window view model over the <see cref="UsageState"/> of each profile. The chart (<see cref="Series"/>,
+/// <see cref="Now"/>) only moves when a poll delivers a new snapshot: the widget window is layered (transparent, drop
+/// shadow), so every chart redraw is costly. The countdowns, forecasts and "updated … ago" footer are text and are
+/// re-rendered on a 15 s timer, so they stay current between polls and while polls fail.
 /// </summary>
 public sealed class MainViewModel : ObservableObject
 {
@@ -110,7 +177,6 @@ public sealed class MainViewModel : ObservableObject
 
     private static readonly TimeSpan s_hintDuration = TimeSpan.FromSeconds(2);
 
-    private readonly UsageState _state;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<string, bool> _copy;
     private DispatcherTimer? _tick;
@@ -122,40 +188,29 @@ public sealed class MainViewModel : ObservableObject
     private string _footerHint = "";
     private bool _isError;
     private bool _canCopy;
-    private IReadOnlyList<UsageSample> _samples = [];
+    private string? _copyText;
+    private IReadOnlyList<ProfileSection> _sections = [];
+    private IReadOnlyList<ChartSeries> _series = [];
     private DateTimeOffset _now;
 
-    // The chart follows this snapshot; a different one in the state means a poll delivered new data.
-    private UsageSnapshot? _chartSnapshot;
-    private bool _chartSet;
-
-    // History samples within LimitForecast.WeeklyWindow of the last data refresh: a superset of what the weekly
-    // forecasts read at any later tick, so the timer does not rescan the whole history.
-    private IReadOnlyList<UsageSample> _recent = [];
-
+    /// <summary>A single profile (the default one) over <paramref name="state"/>.</summary>
     public MainViewModel(UsageState state, Func<DateTimeOffset>? clock = null, Func<string, bool>? copy = null)
+        : this([new ProfileUsage(ClaudeProfile.Default, state ?? throw new ArgumentNullException(nameof(state)), 0)], clock, copy)
     {
-        ArgumentNullException.ThrowIfNull(state);
-        _state = state;
-        _clock = clock ?? (() => DateTimeOffset.Now);
-        _copy = copy ?? CopyToClipboard;
-
-        Session = new BucketRow("Session", Palette.SessionSeries);
-        Week = new BucketRow("Week", Palette.WeekSeries);
-        ModelWeek = new BucketRow(UsageSnapshot.DefaultModelWeekLabel, Palette.ModelSeries);
-        Rows = [Session, Week, ModelWeek];
-
-        _state.Changed += (_, _) => OnStateChanged();
-        OnStateChanged();
     }
 
-    public BucketRow Session { get; }
+    public MainViewModel(IReadOnlyList<ProfileUsage> profiles, Func<DateTimeOffset>? clock = null, Func<string, bool>? copy = null)
+    {
+        _clock = clock ?? (() => DateTimeOffset.Now);
+        _copy = copy ?? CopyToClipboard;
+        SetProfiles(profiles);
+    }
 
-    public BucketRow Week { get; }
+    /// <summary>One per profile, in profile order.</summary>
+    public IReadOnlyList<ProfileSection> Sections { get => _sections; private set => Set(ref _sections, value); }
 
-    public BucketRow ModelWeek { get; }
-
-    public IReadOnlyList<BucketRow> Rows { get; }
+    /// <summary>Profile names are shown above their rows only when there is more than one profile.</summary>
+    public bool ShowSectionHeaders => Sections.Count > 1;
 
     public string FooterText { get => _footerText; private set => Set(ref _footerText, value); }
 
@@ -167,12 +222,34 @@ public sealed class MainViewModel : ObservableObject
 
     public bool IsError { get => _isError; private set => Set(ref _isError, value); }
 
-    /// <summary>True when the last poll failed and left raw output that can be copied.</summary>
+    /// <summary>True when a profile's last poll failed and left raw output that can be copied.</summary>
     public bool CanCopy { get => _canCopy; private set => Set(ref _canCopy, value); }
 
-    public IReadOnlyList<UsageSample> Samples { get => _samples; private set => Set(ref _samples, value); }
+    /// <summary>One per profile; replaced (never mutated) when a poll brings new data.</summary>
+    public IReadOnlyList<ChartSeries> Series { get => _series; private set => Set(ref _series, value); }
 
     public DateTimeOffset Now { get => _now; private set => Set(ref _now, value); }
+
+    /// <summary>Switches to another set of profiles: new sections and chart series, following the new states only.</summary>
+    public void SetProfiles(IReadOnlyList<ProfileUsage> profiles)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        foreach (var section in _sections)
+        {
+            section.State.Changed -= OnStateChanged;
+        }
+
+        var sections = profiles.Select(p => new ProfileSection(p)).ToList();
+        foreach (var section in sections)
+        {
+            section.State.Changed += OnStateChanged;
+        }
+
+        Sections = sections;
+        Raise(nameof(ShowSectionHeaders));
+        UpdateChart(force: true);
+        Refresh();
+    }
 
     /// <summary>Starts the 15 s text re-render timer on the current dispatcher.</summary>
     public void Start()
@@ -188,61 +265,45 @@ public sealed class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Re-renders the text (rows and footer) for the current time. Leaves the chart alone: <see cref="Samples"/> and
-    /// <see cref="Now"/> only change when the state gets a new snapshot.
+    /// Re-renders the text (rows and footer) for the current time. Leaves the chart alone: <see cref="Series"/> and
+    /// <see cref="Now"/> only change when a state gets a new snapshot.
     /// </summary>
     public void Refresh()
     {
         var now = _clock();
-        var latest = _state.Latest;
-        Session.Update(latest?.Session, now, LimitForecast.Session(latest?.Session, now));
-        Week.Update(latest?.Week, now, LimitForecast.Weekly(latest?.Week, _recent, s => s.Week, now));
-        ModelWeek.Update(latest?.ModelWeek, now, LimitForecast.Weekly(latest?.ModelWeek, _recent, s => s.ModelWeek, now));
-        if (latest is not null)
+        foreach (var section in Sections)
         {
-            ModelWeek.Label = latest.ModelWeekLabel;
+            section.Refresh(now);
         }
 
-        if (_state.LastError is { } error)
+        if (Sections.FirstOrDefault(s => s.State.LastError is not null) is { } failed)
         {
+            var error = failed.State.LastError!;
+            string message = ShowSectionHeaders ? $"{failed.Name}: {error.Message}" : error.Message;
             IsError = true;
-            FooterText = FooterFormat.Error(error.Message);
-            FooterToolTip = error.Message;
+            FooterText = FooterFormat.Error(message);
+            FooterToolTip = message;
+            _copyText = error.RawText;
             CanCopy = !string.IsNullOrEmpty(error.RawText);
         }
         else
         {
+            // The stalest profile: "updated 3 min ago" holds for all of them.
+            var updated = Sections.Select(s => s.State.LastUpdated).ToList();
             IsError = false;
-            FooterText = FooterFormat.Updated(_state.LastUpdated, now);
+            FooterText = FooterFormat.Updated(updated.Any(u => u is null) ? null : updated.Min(), now);
             FooterToolTip = null;
+            _copyText = null;
             CanCopy = false;
         }
 
         FooterHint = _transientHint ?? (CanCopy ? FooterFormat.CopyHint : "");
     }
 
-    /// <summary>A poll finished: moves the chart when it brought a new snapshot (not on a failure), then the text.</summary>
-    private void OnStateChanged()
-    {
-        if (!_chartSet || !ReferenceEquals(_state.Latest, _chartSnapshot))
-        {
-            var now = _clock();
-            var history = _state.History;
-            var from = now - LimitForecast.WeeklyWindow;
-            _recent = history.Where(s => s.Taken >= from).ToList();
-            _chartSnapshot = _state.Latest;
-            _chartSet = true;
-            Samples = history;
-            Now = now;
-        }
-
-        Refresh();
-    }
-
     /// <summary>Copies the raw output of the failed poll and briefly confirms in the footer.</summary>
     public void CopyRawText()
     {
-        if (_state.LastError?.RawText is not { Length: > 0 } raw)
+        if (_copyText is not { Length: > 0 } raw)
         {
             return;
         }
@@ -253,6 +314,36 @@ public sealed class MainViewModel : ObservableObject
         _hintTimer ??= CreateHintTimer();
         _hintTimer.Stop();
         _hintTimer.Start();
+    }
+
+    /// <summary>A poll finished: moves the chart when it brought a new snapshot (not on a failure), then the text.</summary>
+    private void OnStateChanged(object? sender, EventArgs e)
+    {
+        UpdateChart(force: false);
+        Refresh();
+    }
+
+    private void UpdateChart(bool force)
+    {
+        bool changed = force;
+        var now = _clock();
+        foreach (var section in Sections)
+        {
+            if (!section.ChartSet || !ReferenceEquals(section.State.Latest, section.ChartSnapshot))
+            {
+                var from = now - LimitForecast.WeeklyWindow;
+                section.Recent = section.State.History.Where(s => s.Taken >= from).ToList();
+                section.ChartSnapshot = section.State.Latest;
+                section.ChartSet = true;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            Series = [.. Sections.Select(s => new ChartSeries(s.Name, s.State.History, s.Usage.Slot))];
+            Now = now;
+        }
     }
 
     private DispatcherTimer CreateHintTimer()

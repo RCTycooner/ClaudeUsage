@@ -1,3 +1,5 @@
+using ClaudeUsage.Profiles;
+using ClaudeUsage.Projects;
 using ClaudeUsage.Storage;
 
 namespace ClaudeUsage.Tests;
@@ -127,6 +129,54 @@ public sealed class SettingsStoreTests : IDisposable
         using var store = new SettingsStore(_folder);
 
         Assert.Equal(expected, store.Load().EffectiveProjectsRoot);
+    }
+
+    [Fact]
+    public void Profiles_project_folders_and_insights_round_trip()
+    {
+        ClaudeProfile[] profiles = [new("A", @"C:\Users\me\.claude-A"), new("B", @"C:\Users\me\.claude-B")];
+        var sentFor = new DateTimeOffset(2026, 10, 30, 10, 0, 0, TimeSpan.FromHours(1));
+        var settings = new AppSettings(Profiles: profiles, ProjectFolders: [new ProjectFolder(@"D:\", profiles[1].ConfigDir)])
+            .WithInsightsEmails(profiles, [null, "b@example.com"])
+            .WithInsightsSentFor(profiles[1], profiles, sentFor);
+
+        using var store = new SettingsStore(_folder);
+        store.Save(settings);
+        var loaded = store.Load();
+
+        Assert.Equal(profiles, loaded.Profiles!);
+        Assert.Equal(settings.ProjectFolders!, loaded.ProjectFolders!);
+        Assert.Equal(("b@example.com", (DateTimeOffset?)sentFor), loaded.InsightsFor(profiles[1], profiles));
+        Assert.Equal((null, null), loaded.InsightsFor(profiles[0], profiles));
+    }
+
+    [Fact]
+    public void An_older_file_links_its_projects_root_to_the_first_profile()
+    {
+        Directory.CreateDirectory(_folder);
+        File.WriteAllText(Path.Combine(_folder, "settings.json"), """{ "projectsRoot": "E:\\Code" }""");
+        ClaudeProfile[] profiles = [new("A", @"C:\a"), new("B", @"C:\b")];
+
+        using var store = new SettingsStore(_folder);
+
+        Assert.Equal([new ProjectFolder(@"E:\Code", @"C:\a")], store.Load().EffectiveProjectFolders(profiles));
+    }
+
+    [Fact]
+    public void An_older_insights_address_and_sent_week_belong_to_the_first_profile()
+    {
+        var sentFor = new DateTimeOffset(2026, 10, 30, 10, 0, 0, TimeSpan.FromHours(1));
+        ClaudeProfile[] profiles = [new("A", @"C:\a"), new("B", @"C:\b")];
+        var settings = new AppSettings(InsightsEmail: "me@example.com", InsightsSentFor: sentFor);
+
+        Assert.Equal(("me@example.com", (DateTimeOffset?)sentFor), settings.InsightsFor(profiles[0], profiles));
+        Assert.Equal((null, null), settings.InsightsFor(profiles[1], profiles));
+
+        // Recording a week for the first profile moves the old values into its own entry.
+        var next = sentFor.AddDays(7);
+        var updated = settings.WithInsightsSentFor(profiles[0], profiles, next);
+        Assert.Equal(("me@example.com", (DateTimeOffset?)next), updated.InsightsFor(profiles[0], profiles));
+        Assert.Equal((null, null), updated.InsightsFor(profiles[1], profiles));
     }
 
     [Theory]

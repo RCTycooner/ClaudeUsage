@@ -1,6 +1,7 @@
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Projects;
 using ClaudeUsage.Storage;
 using ClaudeUsage.Usage;
@@ -20,13 +21,12 @@ public sealed partial class TrayIcon : IDisposable
     private readonly IStartupRegistration _startup;
     private readonly WinForms.ToolStripMenuItem _refreshItem;
     private readonly WinForms.ToolStripMenuItem _startupItem;
-    private readonly WinForms.ToolStripMenuItem _sessionItem;
-    private readonly WinForms.ToolStripMenuItem _weekItem;
-    private readonly WinForms.ToolStripMenuItem _modelItem;
+    private readonly List<(ProfileUsage Profile, WinForms.ToolStripMenuItem Session, WinForms.ToolStripMenuItem Week, WinForms.ToolStripMenuItem Model)> _stats = [];
+    private readonly List<WinForms.ToolStripItem> _statItems = [];
     private readonly WinForms.ToolStripMenuItem _projectsItem;
     private readonly ProjectCatalog _projects;
     private readonly Drawing.Icon _icon;
-    private UsageSnapshot? _snapshot;
+    private Drawing.Font? _headerFont;
     private bool _ignoreNextMouseUp;
     private bool _disposed;
 
@@ -37,9 +37,7 @@ public sealed partial class TrayIcon : IDisposable
         _icon = CreateIcon();
         _menu = new WinForms.ContextMenuStrip();
 
-        _sessionItem = AddStatItem();
-        _weekItem = AddStatItem();
-        _modelItem = AddStatItem();
+        // The stat lines go above this separator (see SetProfiles).
         _menu.Items.Add(new WinForms.ToolStripSeparator());
         _menu.Items.Add("Show UI", null, (_, _) => ShowUiRequested?.Invoke(this, EventArgs.Empty));
         _projectsItem = new WinForms.ToolStripMenuItem("Claude projects");
@@ -88,14 +86,54 @@ public sealed partial class TrayIcon : IDisposable
     /// <summary>Disables "Refresh now" while a refresh is running.</summary>
     public void SetRefreshing(bool refreshing) => _refreshItem.Enabled = !refreshing;
 
+    /// <summary>Shows stat lines for these profiles (under a name line each when there are several).</summary>
+    public void SetProfiles(IReadOnlyList<ProfileUsage> profiles)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        foreach (var item in _statItems)
+        {
+            _menu.Items.Remove(item);
+            item.Dispose();
+        }
+
+        _statItems.Clear();
+        _stats.Clear();
+        int index = 0;
+        foreach (var profile in profiles)
+        {
+            if (profiles.Count > 1)
+            {
+                if (index > 0)
+                {
+                    Insert(new WinForms.ToolStripSeparator());
+                }
+
+                var header = Insert(new WinForms.ToolStripMenuItem(profile.Profile.Name.Replace("&", "&&", StringComparison.Ordinal)));
+                header.Font = _headerFont ??= new Drawing.Font(_menu.Font, Drawing.FontStyle.Bold);
+            }
+
+            _stats.Add((profile, Insert(new WinForms.ToolStripMenuItem()), Insert(new WinForms.ToolStripMenuItem()), Insert(new WinForms.ToolStripMenuItem())));
+        }
+
+        Update();
+
+        T Insert<T>(T item)
+            where T : WinForms.ToolStripItem
+        {
+            _menu.Items.Insert(index++, item);
+            _statItems.Add(item);
+            return item;
+        }
+    }
+
     /// <summary>
-    /// Shows the last known snapshot in the tooltip and stat items. With <paramref name="hasError"/> the last known
+    /// Shows each profile's last known snapshot in the tooltip and stat items. After a failed poll the last known
     /// values stay, marked as stale in the tooltip. The icon itself is static.
     /// </summary>
-    public void Update(UsageSnapshot? snapshot, bool hasError = false)
+    public void Update()
     {
-        _snapshot = snapshot;
-        string text = UsageText.Truncate(UsageText.Tooltip(snapshot, hasError));
+        string text = UsageText.Truncate(UsageText.ProfilesTooltip(
+            [.. _stats.Select(s => (s.Profile.Profile.Name, s.Profile.State.Latest, s.Profile.State.LastError is not null))]));
         if (!string.Equals(_notifyIcon.Text, text, StringComparison.Ordinal))
         {
             _notifyIcon.Text = text;
@@ -121,6 +159,7 @@ public sealed partial class TrayIcon : IDisposable
         _notifyIcon.Dispose();
         _menu.Dispose();
         _icon.Dispose();
+        _headerFont?.Dispose();
     }
 
     /// <summary>Renders the static icon once at the tray's small icon size.</summary>
@@ -171,56 +210,48 @@ public sealed partial class TrayIcon : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetForegroundWindow(nint handle);
 
-    /// <summary>
-    /// A stat line: enabled so it renders in normal (readable) text rather than greyed out, but it has no click
-    /// action; clicking it just closes the menu.
-    /// </summary>
-    private WinForms.ToolStripMenuItem AddStatItem()
-    {
-        var item = new WinForms.ToolStripMenuItem();
-        _menu.Items.Add(item);
-        return item;
-    }
-
     private void OnMenuOpening(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         RefreshStatItems();
         _startupItem.Checked = _startup.IsEnabled;
     }
 
-    /// <summary>Recomputes the countdowns, so they are current whenever the menu opens.</summary>
+    /// <summary>
+    /// Recomputes the countdowns, so they are current whenever the menu opens. Stat lines are enabled so they render
+    /// in normal (readable) text rather than greyed out, but they have no click action.
+    /// </summary>
     private void RefreshStatItems()
     {
         var now = DateTimeOffset.Now;
-        _sessionItem.Text = UsageText.MenuLine("Session", _snapshot?.Session, now);
-        _weekItem.Text = UsageText.MenuLine("Week", _snapshot?.Week, now);
-        _modelItem.Text = UsageText.MenuLine(
-            _snapshot?.ModelWeekLabel ?? UsageSnapshot.DefaultModelWeekLabel, _snapshot?.ModelWeek, now);
+        foreach (var (profile, session, week, model) in _stats)
+        {
+            var snapshot = profile.State.Latest;
+            session.Text = UsageText.MenuLine("Session", snapshot?.Session, now);
+            week.Text = UsageText.MenuLine("Week", snapshot?.Week, now);
+            model.Text = UsageText.MenuLine(snapshot?.ModelWeekLabel ?? UsageSnapshot.DefaultModelWeekLabel, snapshot?.ModelWeek, now);
+        }
     }
 
     private void OnProjectsChanged(object? sender, EventArgs e) => RefreshProjectItems();
 
     /// <summary>
-    /// One item per project (full path as tooltip), or a disabled line while scanning or when none were found;
-    /// then "Rescan", disabled while a scan runs.
+    /// A submenu per profile (a flat list with only one) with an item per project (full path as tooltip), or a
+    /// disabled line while scanning or when none were found; then "Rescan", disabled while a scan runs.
     /// </summary>
     private void RefreshProjectItems()
     {
-        _projectsItem.DropDownItems.Clear();
-        if (_projects.Projects is not { Count: > 0 } projects)
+        DisposeItems(_projectsItem.DropDownItems);
+        var groups = _projects.Groups;
+        if (groups is [var only])
         {
-            _projectsItem.DropDownItems.Add(new WinForms.ToolStripMenuItem(_projects.EmptyText) { Enabled = false });
+            AddProjectItems(_projectsItem.DropDownItems, only);
         }
         else
         {
-            foreach (var project in projects)
+            foreach (var group in groups)
             {
-                // "&" would otherwise mark the next letter as the access key.
-                var item = new WinForms.ToolStripMenuItem(project.Name.Replace("&", "&&", StringComparison.Ordinal))
-                {
-                    ToolTipText = project.Directory,
-                };
-                item.Click += (_, _) => OpenProjectRequested?.Invoke(this, project);
+                var item = new WinForms.ToolStripMenuItem(MenuText(group.Profile.Name)) { ToolTipText = group.Profile.ConfigDir };
+                AddProjectItems(item.DropDownItems, group);
                 _projectsItem.DropDownItems.Add(item);
             }
         }
@@ -229,6 +260,40 @@ public sealed partial class TrayIcon : IDisposable
         var rescan = new WinForms.ToolStripMenuItem("Rescan") { Enabled = !_projects.IsScanning };
         rescan.Click += (_, _) => RescanProjectsRequested?.Invoke(this, EventArgs.Empty);
         _projectsItem.DropDownItems.Add(rescan);
+    }
+
+    // "&" would otherwise mark the next letter as the access key.
+    private static string MenuText(string text) => text.Replace("&", "&&", StringComparison.Ordinal);
+
+    /// <summary>Removes and disposes the items, submenus included (Clear alone leaves them to the finalizer).</summary>
+    private static void DisposeItems(WinForms.ToolStripItemCollection items)
+    {
+        foreach (var item in items.Cast<WinForms.ToolStripItem>().ToList())
+        {
+            if (item is WinForms.ToolStripDropDownItem { HasDropDownItems: true } dropDown)
+            {
+                DisposeItems(dropDown.DropDownItems);
+            }
+
+            items.Remove(item);
+            item.Dispose();
+        }
+    }
+
+    private void AddProjectItems(WinForms.ToolStripItemCollection items, ProjectGroup group)
+    {
+        if (group.Projects.Count == 0)
+        {
+            items.Add(new WinForms.ToolStripMenuItem(MenuText(group.EmptyText)) { Enabled = false });
+            return;
+        }
+
+        foreach (var project in group.Projects)
+        {
+            var item = new WinForms.ToolStripMenuItem(MenuText(project.Name)) { ToolTipText = project.Directory };
+            item.Click += (_, _) => OpenProjectRequested?.Invoke(this, project);
+            items.Add(item);
+        }
     }
 
     private void OnMouseDoubleClick(object? sender, WinForms.MouseEventArgs e)

@@ -60,20 +60,37 @@
             </StackPanel>
             <TextBlock Text="Usage history" Foreground="{StaticResource TextPrimary}" FontSize="14"
                        FontWeight="SemiBold" VerticalAlignment="Center" />
-            <!-- Legend: the widget's rows, so the model name follows the latest reading. -->
+            <!-- Legend: the widget's sections, so the model name follows the latest reading. -->
             <ItemsControl ItemsSource="{Binding Legend}" Margin="20,0,0,0" VerticalAlignment="Center" Focusable="False">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <StackPanel Orientation="Horizontal" />
+                        <WrapPanel Orientation="Horizontal" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,14,0">
-                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Margin="0,0,6,0"
-                                       Fill="{Binding Swatch}" VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{StaticResource TextMuted}"
-                                       VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
+                            <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,8,0"
+                                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
+                                       Visibility="{Binding DataContext.ShowLegendNames, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource BoolToVisibility}}" />
+                            <ItemsControl ItemsSource="{Binding Rows}" Focusable="False">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                                            <Line X1="0" Y1="4" X2="14" Y2="4" Width="14" Height="8" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                  Stroke="{Binding Swatch}" StrokeThickness="2" StrokeDashArray="{Binding SwatchDash}"
+                                                  Opacity="{Binding SwatchOpacity}" />
+                                            <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -106,7 +123,7 @@
         </DockPanel>
 
         <ui:UsageChart x:Name="Chart" Grid.Row="2" ShowCrosshair="True"
-                       Samples="{Binding Samples}" Now="{Binding ViewEnd}" Span="{Binding ViewSpan}"
+                       Series="{Binding Series}" Now="{Binding ViewEnd}" Span="{Binding ViewSpan}"
                        MouseWheel="OnChartMouseWheel"
                        MouseLeftButtonDown="OnChartMouseLeftButtonDown"
                        MouseMove="OnChartMouseMove"

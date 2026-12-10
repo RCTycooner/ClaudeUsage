@@ -103,6 +103,25 @@ public sealed class InsightsTests : IDisposable
     }
 
     [Fact]
+    public async Task SendIfDueAsync_names_the_profile_in_the_subject()
+    {
+        var mail = new FakeMail();
+        using var mailer = new InsightsMailer(new FakeReports("x.html"), mail, () => s_reset.AddMinutes(6), profileName: "RC-Tech");
+
+        await mailer.SendIfDueAsync(Snapshot(s_next, 0), Email, sentFor: null);
+
+        Assert.StartsWith("Claude Code insights (RC-Tech), week to ", Assert.Single(mail.Sent).Subject);
+    }
+
+    [Fact]
+    public void Report_source_runs_in_the_profile_config_folder()
+    {
+        var source = new ClaudeInsightsReportSource(_folder, null, new ClaudeUsage.Profiles.ClaudeProfile("A", @"C:\Users\me\.claude-A"));
+
+        Assert.Equal(@"C:\Users\me\.claude-A\usage-data", source.ReportFolder);
+    }
+
+    [Fact]
     public async Task SendIfDueAsync_mails_once_while_the_reported_reset_flips_by_a_minute()
     {
         var reports = new FakeReports("x.html");
