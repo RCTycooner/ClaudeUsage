@@ -44,6 +44,14 @@ The path-isolation guard misreads inline commands that contain `D:/Git-Tom` path
 ## Workflow
 
 - GitHub, PR-based: work on a feature branch, never commit directly to `main`.
+- Test first. Before implementing a fix or a new feature, write tests that cover the expected behaviour (for a bug: a test that reproduces it), run them, and confirm they fail for the expected reason. Only then start the implementation, and finish with those tests green. Commit the tests together with the fix.
+- No test needed for changes without testable code: docs, config, generated files. Say so in the PR description. If a fix can't be tested in a reasonable way, say why in the PR description instead of skipping silently.
+- Clean up your local worktrees. When the work in a worktree under `.claude/worktrees/` is done (changes merged or pushed, PR created, or work abandoned), remove it before you finish:
+  - First check that nothing would be lost: `git -C <worktree> status --porcelain` prints nothing, and `git -C <worktree> rev-list HEAD --not --remotes` prints nothing. If either prints something, don't use `--force`: push it, or keep the worktree and tell the user what is still in it.
+  - Then, from outside the worktree: `git worktree remove .claude/worktrees/<name>` followed by `git worktree prune`. A session that entered the worktree with EnterWorktree first leaves it with ExitWorktree `action: "keep"`, because `"remove"` also deletes the branch, and then runs the `git worktree remove`. Windows can't delete the directory a shell is still in.
+  - Subagents started with `isolation: "worktree"`: the session that started the subagent removes the worktree after it has the result and the subagent's branch is pushed, not the subagent itself. The same goes for throwaway worktrees (detached checkouts for comparisons, perf runs, reviews).
+  - Keep the local branch; only the worktree goes.
+  - Don't remove worktrees you didn't create, or worktrees locked by a running session.
 
 ### Merge to main checklist
 
