@@ -69,6 +69,25 @@ public sealed class UsageTextTests
     }
 
     [Fact]
+    public void Tooltip_for_one_profile_is_the_plain_one()
+    {
+        Assert.Equal("Claude: S 3% · W 17% · F 22%", UsageText.ProfilesTooltip([("A", Snapshot(3, 17, 22), false)]));
+    }
+
+    [Fact]
+    public void Tooltip_for_several_profiles_has_a_line_each()
+    {
+        string text = UsageText.ProfilesTooltip([
+            ("Calidos", Snapshot(3, 17, 22), false),
+            ("RC-Tech", Snapshot(0, 1, null), true),
+            ("Other", null, false),
+            ("Broken", null, true),
+        ]);
+
+        Assert.Equal("Calidos: S 3% · W 17% · F 22%\nRC-Tech: ⚠ S 0% · W 1%\nOther: waiting\nBroken: error", text);
+    }
+
+    [Fact]
     public void Menu_line_without_reset_time()
     {
         Assert.Equal("Session  5%", UsageText.MenuLine("Session", new UsageBucket(5, null), s_now));

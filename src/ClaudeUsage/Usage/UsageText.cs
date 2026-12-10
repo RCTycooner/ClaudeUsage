@@ -29,6 +29,35 @@ public static class UsageText
             return hasError ? ErrorTooltip : WaitingTooltip;
         }
 
+        return Truncate((hasError ? StalePrefix : "") + "Claude: " + Parts(snapshot));
+    }
+
+    /// <summary>
+    /// One profile: as <see cref="Tooltip(UsageSnapshot?, bool)"/>. Several: a line each, "Calidos: S 3% · W 17%",
+    /// "RC-Tech: ⚠ S 0%" (last poll failed), "X: waiting" or "X: error" (no values yet).
+    /// </summary>
+    public static string ProfilesTooltip(IReadOnlyList<(string Name, UsageSnapshot? Snapshot, bool HasError)> profiles)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        if (profiles.Count == 0)
+        {
+            return WaitingTooltip;
+        }
+
+        if (profiles.Count == 1)
+        {
+            return Tooltip(profiles[0].Snapshot, profiles[0].HasError);
+        }
+
+        var lines = profiles.Select(p => p.Name + ": " + (p.Snapshot is null
+            ? (p.HasError ? "error" : "waiting")
+            : (p.HasError ? "⚠ " : "") + Parts(p.Snapshot)));
+        return Truncate(string.Join("\n", lines));
+    }
+
+    /// <summary>"S 3% · W 17% · F 22%"; missing buckets left out.</summary>
+    private static string Parts(UsageSnapshot snapshot)
+    {
         var parts = new List<string>(3);
         Add(parts, "S", snapshot.Session);
         Add(parts, "W", snapshot.Week);
@@ -36,7 +65,7 @@ public static class UsageText
             ? "M"
             : char.ToUpperInvariant(snapshot.ModelName.Trim()[0]).ToString();
         Add(parts, modelKey, snapshot.ModelWeek);
-        return Truncate((hasError ? StalePrefix : "") + "Claude: " + string.Join(" · ", parts));
+        return string.Join(" · ", parts);
 
         static void Add(List<string> parts, string key, UsageBucket? bucket)
         {

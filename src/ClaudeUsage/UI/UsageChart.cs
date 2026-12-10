@@ -9,15 +9,15 @@ namespace ClaudeUsage.UI;
 
 /// <summary>
 /// Usage chart: 0–100 % y-axis, the <see cref="Span"/> ending at <see cref="Now"/> on the x-axis, one line per
-/// bucket. Lines break across gaps longer than <see cref="ChartMath.MaxGap"/>; the x-axis ticks adapt from 15 minutes
-/// to months. With <see cref="ShowCrosshair"/> the sample under the mouse is read out. Drawn in
-/// <see cref="OnRender"/>; no library.
+/// bucket and profile (the profile's colour; the bucket's line style). Lines break across gaps longer than
+/// <see cref="ChartMath.MaxGap"/>; the x-axis ticks adapt from 15 minutes to months. With <see cref="ShowCrosshair"/>
+/// the samples under the mouse are read out. Drawn in <see cref="OnRender"/>; no library.
 /// </summary>
 public sealed class UsageChart : FrameworkElement
 {
-    public static readonly DependencyProperty SamplesProperty = DependencyProperty.Register(
-        nameof(Samples),
-        typeof(IReadOnlyList<UsageSample>),
+    public static readonly DependencyProperty SeriesProperty = DependencyProperty.Register(
+        nameof(Series),
+        typeof(IReadOnlyList<ChartSeries>),
         typeof(UsageChart),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
@@ -55,16 +55,16 @@ public sealed class UsageChart : FrameworkElement
     private static readonly Pen s_dotOutline = Palette.FrozenPen(Palette.Panel, 1.5);
     private static readonly Typeface s_typeface = new("Segoe UI");
 
-    private static readonly (Func<UsageSample, int?> Value, Pen Pen, Brush Brush)[] s_series =
+    private static readonly (Func<UsageSample, int?> Value, UsageKind Kind)[] s_buckets =
     [
-        (s => s.Session, Palette.FrozenPen(Palette.SessionSeriesLine, 1.1), Palette.SessionSeries),
-        (s => s.Week, Palette.FrozenPen(Palette.WeekSeries, 1.6), Palette.WeekSeries),
-        (s => s.ModelWeek, Palette.FrozenPen(Palette.ModelSeries, 1.6), Palette.ModelSeries),
+        (s => s.Session, UsageKind.Session),
+        (s => s.Week, UsageKind.Week),
+        (s => s.ModelWeek, UsageKind.ModelWeek),
     ];
 
     // The series drawing is the expensive part; it is rebuilt only when the data, window or size change, not when
     // the crosshair moves.
-    private (IReadOnlyList<UsageSample>? Samples, DateTimeOffset From, DateTimeOffset To, Rect Plot) _cacheKey;
+    private (IReadOnlyList<ChartSeries>? Series, DateTimeOffset From, DateTimeOffset To, Rect Plot) _cacheKey;
     private DrawingGroup? _seriesCache;
     private Point? _hover;
 
@@ -73,10 +73,11 @@ public sealed class UsageChart : FrameworkElement
         SnapsToDevicePixels = true;
     }
 
-    public IReadOnlyList<UsageSample>? Samples
+    /// <summary>One per profile.</summary>
+    public IReadOnlyList<ChartSeries>? Series
     {
-        get => (IReadOnlyList<UsageSample>?)GetValue(SamplesProperty);
-        set => SetValue(SamplesProperty, value);
+        get => (IReadOnlyList<ChartSeries>?)GetValue(SeriesProperty);
+        set => SetValue(SeriesProperty, value);
     }
 
     /// <summary>Right edge of the x-axis. Default (unset) means the current time.</summary>
@@ -160,8 +161,8 @@ public sealed class UsageChart : FrameworkElement
         DrawGrid(drawingContext, plot, dip);
         DrawTimeAxis(drawingContext, plot, from, to, dip);
 
-        var samples = Samples ?? [];
-        if (ChartMath.CountPlottable(samples, from, to) < 2)
+        var series = Series ?? [];
+        if (series.Sum(s => ChartMath.CountPlottable(s.Samples, from, to)) < 2)
         {
             var text = Label("collecting data…", dip, 11);
             drawingContext.DrawText(text, new Point(
@@ -170,10 +171,10 @@ public sealed class UsageChart : FrameworkElement
             return;
         }
 
-        var key = (samples, from, to, plot);
+        var key = (series, from, to, plot);
         if (_seriesCache is null || _cacheKey != key)
         {
-            _seriesCache = BuildSeries(samples, plot, from, to);
+            _seriesCache = BuildSeries(series, plot, from, to);
             _cacheKey = key;
         }
 
@@ -181,23 +182,27 @@ public sealed class UsageChart : FrameworkElement
 
         if (ShowCrosshair && _hover is { } hover && plot.Contains(hover))
         {
-            DrawCrosshair(drawingContext, samples, plot, from, to, hover, dip);
+            DrawCrosshair(drawingContext, series, plot, from, to, hover, dip);
         }
     }
 
-    private static DrawingGroup BuildSeries(IReadOnlyList<UsageSample> samples, Rect plot, DateTimeOffset from, DateTimeOffset to)
+    private static DrawingGroup BuildSeries(IReadOnlyList<ChartSeries> series, Rect plot, DateTimeOffset from, DateTimeOffset to)
     {
         // One slot per pixel keeps the line's shape while dropping points that would land on the same column.
         var slot = TimeSpan.FromTicks((long)((to - from).Ticks / Math.Max(1, plot.Width)));
         var group = new DrawingGroup { ClipGeometry = new RectangleGeometry(new Rect(plot.Left - 2, plot.Top - 2, plot.Width + 4, plot.Height + 4)) };
         using (var dc = group.Open())
         {
-            foreach (var (value, pen, brush) in s_series)
+            // Bucket by bucket across profiles, so the week lines of every profile sit above all session sawtooths.
+            foreach (var (value, kind) in s_buckets)
             {
-                var segments = ChartMath.Segment(samples, value, from, to, ChartMath.MaxGap)
-                    .Select(s => ChartMath.Decimate(s, from, slot))
-                    .ToList();
-                DrawSeries(dc, segments, plot, from, to, pen, brush);
+                foreach (var profile in series)
+                {
+                    var segments = ChartMath.Segment(profile.Samples, value, from, to, ChartMath.MaxGap)
+                        .Select(s => ChartMath.Decimate(s, from, slot))
+                        .ToList();
+                    DrawSeries(dc, segments, plot, from, to, Palette.SeriesPen(profile.Slot, kind), Palette.ProfileColor(profile.Slot));
+                }
             }
         }
 
@@ -333,7 +338,7 @@ public sealed class UsageChart : FrameworkElement
 
     private static void DrawCrosshair(
         DrawingContext dc,
-        IReadOnlyList<UsageSample> samples,
+        IReadOnlyList<ChartSeries> series,
         Rect plot,
         DateTimeOffset from,
         DateTimeOffset to,
@@ -343,6 +348,80 @@ public sealed class UsageChart : FrameworkElement
         var t = from + ((to - from) * ((hover.X - plot.Left) / plot.Width));
         // Snap to the nearest sample, but not across a gap: a few pixels or one poll gap, whichever is wider.
         var reach = TimeSpan.FromTicks(Math.Max(ChartMath.MaxGap.Ticks, (long)((to - from).Ticks / plot.Width * 6)));
+        var nearest = series.Select(s => (Series: s, Sample: Nearest(s.Samples, t, from, to, reach))).ToList();
+        var closest = nearest.Select(n => n.Sample).Where(s => s is not null).MinBy(s => (s!.Taken - t).Duration());
+
+        double x = Snap(closest is null ? hover.X : ChartMath.MapX(closest.Taken, from, to, plot.Left, plot.Width));
+        dc.DrawLine(s_crosshair, new Point(x, plot.Top), new Point(x, plot.Bottom));
+
+        var lines = new List<(FormattedText Text, Pen? Swatch)>
+        {
+            (Label(ChartMath.FormatMoment(closest?.Taken ?? t, TimeZoneInfo.Local, CultureInfo.CurrentCulture), dip, 11, Palette.TextPrimary), null),
+        };
+        if (closest is null)
+        {
+            lines.Add((Label("no data", dip, 11), null));
+        }
+
+        bool named = series.Count > 1;
+        foreach (var (profile, sample) in nearest)
+        {
+            if (sample is null)
+            {
+                continue;
+            }
+
+            if (named)
+            {
+                var header = Label(profile.Name, dip, 11, Palette.TextPrimary);
+                header.SetFontWeight(FontWeights.SemiBold);
+                lines.Add((header, null));
+            }
+
+            string[] names = ["Session", "Week", UsageSnapshot.ModelWeekLabelFor(sample.ModelName)];
+            double sampleX = ChartMath.MapX(sample.Taken, from, to, plot.Left, plot.Width);
+            for (int b = 0; b < s_buckets.Length; b++)
+            {
+                if (s_buckets[b].Value(sample) is not { } v)
+                {
+                    continue;
+                }
+
+                var pen = Palette.SeriesPen(profile.Slot, s_buckets[b].Kind);
+                dc.DrawEllipse(Palette.ProfileColor(profile.Slot), s_dotOutline, new Point(sampleX, ChartMath.MapY(v, plot.Top, plot.Height)), 3.5, 3.5);
+                lines.Add((Label(string.Create(CultureInfo.CurrentCulture, $"{names[b]}  {UsageText.DisplayPercent(v)} %"), dip, 11, Palette.TextPrimary), pen));
+            }
+        }
+
+        const double pad = 7, swatch = 12, gap = 6, lineGap = 2;
+        double textWidth = lines.Max(l => l.Text.Width + (l.Swatch is null ? 0 : swatch + gap));
+        double boxWidth = textWidth + (2 * pad);
+        double boxHeight = lines.Sum(l => l.Text.Height + lineGap) - lineGap + (2 * pad);
+        double left = x + 12 + boxWidth <= plot.Right ? x + 12 : x - 12 - boxWidth;
+        var box = new Rect(Math.Max(plot.Left, left), plot.Top + 4, boxWidth, boxHeight);
+        dc.DrawRoundedRectangle(Palette.Tooltip, s_tooltipBorder, box, 6, 6);
+
+        double y = box.Top + pad;
+        foreach (var (text, pen) in lines)
+        {
+            double tx = box.Left + pad;
+            if (pen is not null)
+            {
+                // A piece of the line itself, so solid, dashed and translucent read as in the chart.
+                double ly = Math.Round(y + (text.Height / 2)) + 0.5;
+                dc.DrawLine(pen, new Point(tx, ly), new Point(tx + swatch, ly));
+                tx += swatch + gap;
+            }
+
+            dc.DrawText(text, new Point(tx, y));
+            y += text.Height + lineGap;
+        }
+    }
+
+    /// <summary>The sample nearest <paramref name="t"/> within <paramref name="reach"/> and the visible range, or null.</summary>
+    private static UsageSample? Nearest(
+        IReadOnlyList<UsageSample> samples, DateTimeOffset t, DateTimeOffset from, DateTimeOffset to, TimeSpan reach)
+    {
         int i = ChartMath.LowerBound(samples, t);
         UsageSample? nearest = null;
         foreach (int j in (int[])[i - 1, i])
@@ -355,54 +434,7 @@ public sealed class UsageChart : FrameworkElement
             }
         }
 
-        double x = Snap(nearest is null ? hover.X : ChartMath.MapX(nearest.Taken, from, to, plot.Left, plot.Width));
-        dc.DrawLine(s_crosshair, new Point(x, plot.Top), new Point(x, plot.Bottom));
-
-        var lines = new List<(FormattedText Text, Brush? Swatch)>
-        {
-            (Label(ChartMath.FormatMoment(nearest?.Taken ?? t, TimeZoneInfo.Local, CultureInfo.CurrentCulture), dip, 11, Palette.TextPrimary), null),
-        };
-        if (nearest is null)
-        {
-            lines.Add((Label("no data", dip, 11), null));
-        }
-        else
-        {
-            string[] names = ["Session", "Week", UsageSnapshot.ModelWeekLabelFor(nearest.ModelName)];
-            for (int s = 0; s < s_series.Length; s++)
-            {
-                if (s_series[s].Value(nearest) is not { } v)
-                {
-                    continue;
-                }
-
-                var brush = s_series[s].Brush;
-                dc.DrawEllipse(brush, s_dotOutline, new Point(x, ChartMath.MapY(v, plot.Top, plot.Height)), 3.5, 3.5);
-                lines.Add((Label(string.Create(CultureInfo.CurrentCulture, $"{names[s]}  {UsageText.DisplayPercent(v)} %"), dip, 11, Palette.TextPrimary), brush));
-            }
-        }
-
-        const double pad = 7, swatch = 8, gap = 6, lineGap = 2;
-        double textWidth = lines.Max(l => l.Text.Width + (l.Swatch is null ? 0 : swatch + gap));
-        double boxWidth = textWidth + (2 * pad);
-        double boxHeight = lines.Sum(l => l.Text.Height + lineGap) - lineGap + (2 * pad);
-        double left = x + 12 + boxWidth <= plot.Right ? x + 12 : x - 12 - boxWidth;
-        var box = new Rect(Math.Max(plot.Left, left), plot.Top + 4, boxWidth, boxHeight);
-        dc.DrawRoundedRectangle(Palette.Tooltip, s_tooltipBorder, box, 6, 6);
-
-        double y = box.Top + pad;
-        foreach (var (text, brush) in lines)
-        {
-            double tx = box.Left + pad;
-            if (brush is not null)
-            {
-                dc.DrawRoundedRectangle(brush, null, new Rect(tx, y + ((text.Height - swatch) / 2), swatch, swatch), 2, 2);
-                tx += swatch + gap;
-            }
-
-            dc.DrawText(text, new Point(tx, y));
-            y += text.Height + lineGap;
-        }
+        return nearest;
     }
 
     private static DateTimeOffset Local(DateTimeOffset t) => TimeZoneInfo.ConvertTime(t, TimeZoneInfo.Local);

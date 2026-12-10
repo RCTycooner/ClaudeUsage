@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Projects;
 using ClaudeUsage.Storage;
 using ClaudeUsage.Usage;
@@ -21,7 +22,7 @@ public static class SnapshotRenderer
         var now = DateTimeOffset.Now;
         var viewModel = SyntheticViewModel(now, ChartMath.Range);
         using var store = new SettingsStore(Path.Combine(Path.GetTempPath(), "ClaudeUsage-snapshot"));
-        var window = new MainWindow(store, new AppSettings(), viewModel, new ProjectCatalog(AppSettings.DefaultProjectsRoot));
+        var window = new MainWindow(store, new AppSettings(), viewModel, new ProjectCatalog([], []));
 
         // Render the window's content tree on its own; the window itself is never shown.
         var root = (FrameworkElement)window.Content;
@@ -33,6 +34,40 @@ public static class SnapshotRenderer
         {
             root.Measure(new Size(window.Width, double.PositiveInfinity));
             size = new Size(window.Width, root.DesiredSize.Height); // includes the margin around the panel
+            root.Arrange(new Rect(size));
+            root.UpdateLayout();
+        }
+
+        Save(root, size, path);
+    }
+
+    /// <summary>The settings window with two profiles and two projects folders, one linked to each.</summary>
+    public static void RenderSettings(string path)
+    {
+        string home = ClaudeProfile.Home;
+        ClaudeProfile[] profiles = [new("Calidos", Path.Combine(home, ".claude-Calidos")), new("RC-Tech", Path.Combine(home, ".claude-RC-Tech"))];
+        var settings = new AppSettings(
+            Topmost: true,
+            ProjectFolders: [new ProjectFolder(@"D:\GitDev", profiles[0].ConfigDir), new ProjectFolder(@"D:\RC", profiles[1].ConfigDir)])
+            .WithInsightsEmails(profiles, ["me@example.com", null]);
+        var window = new SettingsWindow(settings, profiles, () => profiles);
+
+        var content = (FrameworkElement)window.Content;
+        window.Content = null;
+        var root = new Border
+        {
+            Background = window.Background,
+            BorderBrush = window.BorderBrush,
+            BorderThickness = window.BorderThickness,
+            DataContext = window.DataContext,
+            Child = content,
+        };
+        root.Resources.MergedDictionaries.Add(window.Resources);
+        var size = default(Size);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            root.Measure(new Size(window.Width, double.PositiveInfinity));
+            size = new Size(window.Width, root.DesiredSize.Height);
             root.Arrange(new Rect(size));
             root.UpdateLayout();
         }
@@ -88,19 +123,24 @@ public static class SnapshotRenderer
     /// One sample a minute for <paramref name="days"/> (default 7): a 5-hour session sawtooth (idle at night), weekly
     /// ramps that reset every 7 days (last 3 days ago), and an overnight gap every third night where the machine was asleep.
     /// </summary>
-    public static IReadOnlyList<UsageSample> SyntheticHistory(DateTimeOffset now, TimeSpan? days = null)
+    /// <param name="now">End of the history.</param>
+    /// <param name="days">Length of the history (default 7 days).</param>
+    /// <param name="seed">Random seed; another seed (and <paramref name="lighter"/>) makes a second profile.</param>
+    /// <param name="lighter">A lighter-used account whose week resets a day later.</param>
+    public static IReadOnlyList<UsageSample> SyntheticHistory(DateTimeOffset now, TimeSpan? days = null, int seed = 7, bool lighter = false)
     {
         var samples = new List<UsageSample>();
         var start = now - (days ?? ChartMath.Range);
-        var weekReset = now.AddDays(-3).AddHours(-2);
+        var weekReset = now.AddDays(lighter ? -2 : -3).AddHours(-2);
         while (weekReset - TimeSpan.FromDays(7) > start)
         {
             weekReset -= TimeSpan.FromDays(7);
         }
 
-        double week = 38, fable = 52, session = 0;
+        double week = lighter ? 12 : 38, fable = lighter ? 8 : 52, session = 0;
+        double scale = lighter ? 0.45 : 1;
         DateTimeOffset sessionStart = start;
-        var random = new Random(7);
+        var random = new Random(seed);
 
         for (var t = start; t <= now; t = t.AddMinutes(1))
         {
@@ -127,7 +167,7 @@ public static class SnapshotRenderer
             bool working = local.Hour is >= 8 and < 23;
             if (working)
             {
-                double burst = random.NextDouble() < 0.35 ? random.NextDouble() * 0.9 : 0;
+                double burst = random.NextDouble() < 0.35 ? random.NextDouble() * 0.9 * scale : 0;
                 session = Math.Min(100, session + burst);
                 week += burst * 0.055;
                 fable += burst * 0.075;
@@ -149,10 +189,16 @@ public static class SnapshotRenderer
 
     private static MainViewModel SyntheticViewModel(DateTimeOffset now, TimeSpan days)
     {
-        var history = SyntheticHistory(now, days);
-        var state = new UsageState();
-        state.SetSnapshot(history[^1].ToSnapshot() with { Taken = now.AddSeconds(-12) }, history);
-        return new MainViewModel(state, () => now);
+        var profiles = new List<ProfileUsage>();
+        foreach (var (name, seed, lighter) in (ReadOnlySpan<(string, int, bool)>)[("Calidos", 7, false), ("RC-Tech", 11, true)])
+        {
+            var history = SyntheticHistory(now, days, seed, lighter);
+            var state = new UsageState();
+            state.SetSnapshot(history[^1].ToSnapshot() with { Taken = now.AddSeconds(-12) }, history);
+            profiles.Add(new ProfileUsage(new ClaudeProfile(name, name), state, profiles.Count));
+        }
+
+        return new MainViewModel(profiles, () => now);
     }
 
     private static void Save(Visual root, Size size, string path)

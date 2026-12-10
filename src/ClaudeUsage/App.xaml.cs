@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using ClaudeUsage.Insights;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Projects;
 using ClaudeUsage.Storage;
 using ClaudeUsage.Tray;
@@ -23,20 +24,18 @@ public partial class App : Application, IDisposable
     private TrayIcon? _tray;
     private MainWindow? _window;
     private FileLogger? _logger;
-    private UsageHistoryStore? _history;
-    private UsagePoller? _poller;
-    private ClaudeCliUsageSource? _usageSource;
-    private ClaudeInsightsReportSource? _insightsSource;
-    private InsightsMailer? _insights;
+    private MainViewModel? _viewModel;
     private RunKeyStartupRegistration? _startup;
     private ProjectCatalog? _projects;
     private SettingsWindow? _settingsWindow;
+    private readonly string _dataFolder = SettingsStore.DefaultFolder;
+
+    // The profiles watched, and one monitor (poller, history, insights) per profile, in the same order.
+    private IReadOnlyList<ClaudeProfile> _profiles = [];
+    private List<ProfileMonitor> _monitors = [];
 
     /// <summary>True once the app is really exiting, so the window's Closing handler lets it close.</summary>
     public bool IsQuitting { get; private set; }
-
-    /// <summary>Latest snapshot, last error and history; the window binds to this.</summary>
-    public UsageState UsageState { get; } = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -60,7 +59,15 @@ public partial class App : Application, IDisposable
             return;
         }
 
-        var folder = SettingsStore.DefaultFolder;
+        // --snapshot-settings <path.png>: the settings window with two example profiles.
+        if (e.Args is ["--snapshot-settings", var settingsSnapshotPath])
+        {
+            SnapshotRenderer.RenderSettings(settingsSnapshotPath);
+            Shutdown();
+            return;
+        }
+
+        var folder = _dataFolder;
         _logger = new FileLogger(folder);
         HookLastChanceHandlers();
 
@@ -76,14 +83,19 @@ public partial class App : Application, IDisposable
         _settingsStore = new SettingsStore(folder);
         var startup = _startup = new RunKeyStartupRegistration();
         var settings = ApplyStartWithWindows(startup, _settingsStore.Load());
-        var viewModel = new MainViewModel(UsageState);
+
+        // Show the last known values straight away; polling starts once the window and tray exist.
+        _profiles = ProfileDiscovery.Resolve(settings.Profiles, ClaudeProfile.Home);
+        _monitors = CreateMonitors(_profiles, settings);
+        var viewModel = _viewModel = new MainViewModel([.. _monitors.Select(m => m.Usage)]);
         viewModel.Start();
-        var projects = _projects = new ProjectCatalog(settings.EffectiveProjectsRoot);
+        var projects = _projects = new ProjectCatalog(_profiles, settings.EffectiveProjectFolders(_profiles));
         _window = new MainWindow(_settingsStore, settings, viewModel, projects);
         _window.OpenProjectRequested += (_, project) => OpenProject(project);
         _window.RescanProjectsRequested += (_, _) => RescanProjects(projects);
         _window.SettingsRequested += (_, _) => ShowSettings();
         _tray = new TrayIcon(startup, projects);
+        _tray.SetProfiles([.. _monitors.Select(m => m.Usage)]);
         _tray.OpenProjectRequested += (_, project) => OpenProject(project);
         _tray.RescanProjectsRequested += (_, _) => RescanProjects(projects);
         _ = ScanProjectsAsync(projects);
@@ -93,23 +105,8 @@ public partial class App : Application, IDisposable
         _tray.RefreshRequested += (_, _) => _ = RefreshNowAsync();
         _tray.SettingsRequested += (_, _) => ShowSettings();
 
-        // Show the last known values straight away, then start polling (first poll runs immediately).
-        _history = new UsageHistoryStore(folder);
-        var history = _history.Load();
-        if (history.Count > 0)
-        {
-            var last = history[^1].ToSnapshot();
-            UsageState.SetSnapshot(last, history);
-            _tray.Update(last);
-        }
-
-        _usageSource = new ClaudeCliUsageSource(folder, settings.ClaudePath);
-        _insightsSource = new ClaudeInsightsReportSource(folder, settings.ClaudePath);
-        _insights = new InsightsMailer(_insightsSource, new OutlookMailSender());
-        _poller = new UsagePoller(_usageSource, Dispatcher, settings.EffectiveRefreshInterval);
-        _poller.Updated += OnUsageUpdated;
-        _poller.Failed += OnUsageFailed;
-        _poller.Start();
+        // First poll of each profile runs immediately.
+        StartMonitors(_monitors);
 
         StartListeningForSecondInstance();
         if (settings.ShowWindowAtStart(startHidden))
@@ -136,15 +133,15 @@ public partial class App : Application, IDisposable
     {
         GC.SuppressFinalize(this);
         _listenerCts?.Cancel();
-        _poller?.Dispose();
-        _insights?.Dispose();
+
+        // Stops the pollers and /insights runs and lets the history writes finish (no polls follow).
+        StopMonitors(_monitors);
         _tray?.Dispose();
         _settingsStore?.Dispose();
         _showEvent?.Dispose();
         _listenerCts?.Dispose();
 
-        // History and log writes run in the background; let them finish (the poller is stopped, so none follow).
-        _history?.Flush();
+        // Log writes run in the background; let them finish.
         _logger?.Flush();
         if (_instanceMutex is not null)
         {
@@ -258,66 +255,121 @@ public partial class App : Application, IDisposable
         e.SetObserved();
     }
 
-    private void OnUsageUpdated(object? sender, UsageSnapshot snapshot)
+    /// <summary>
+    /// A monitor per profile, with the history file of the account it is logged in to. An older single history.jsonl
+    /// is first handed to the account of the default ~\.claude login, which is the one older versions polled.
+    /// </summary>
+    private List<ProfileMonitor> CreateMonitors(IReadOnlyList<ClaudeProfile> profiles, AppSettings settings)
     {
-        // Comparing with the previous snapshot logs a disappearing line once, not on every poll.
-        var gone = UsageSnapshot.DisappearedBuckets(UsageState.Latest, snapshot);
-        if (gone.Count > 0)
+        string home = ClaudeProfile.Home;
+        HistoryFiles.MigrateLegacy(
+            _dataFolder, HistoryFiles.FileName(ClaudeProfile.Default, ProfileDiscovery.AccountId(ClaudeProfile.Default, home)));
+
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var monitors = new List<ProfileMonitor>(profiles.Count);
+        for (int i = 0; i < profiles.Count; i++)
         {
-            _logger?.Log($"Usage line(s) no longer in /usage output: {string.Join(", ", gone)}.", detail: snapshot.RawText);
+            var profile = profiles[i];
+
+            // Two profiles logged in to the same account must not share (and both append to) one file.
+            string file = HistoryFiles.FileName(profile, ProfileDiscovery.AccountId(profile, home));
+            if (!used.Add(file))
+            {
+                file = HistoryFiles.FileName(profile, null);
+                used.Add(file);
+            }
+
+            var monitor = new ProfileMonitor(
+                new ProfileUsage(profile, new UsageState(), i), _dataFolder, file, settings.ClaudePath,
+                settings.EffectiveRefreshInterval, Dispatcher, nameInMail: profiles.Count > 1);
+            monitor.LoadHistory();
+            monitors.Add(monitor);
         }
 
-        _history?.Append(snapshot);
-        UsageState.SetSnapshot(snapshot, _history?.Samples ?? []);
-        _tray?.Update(snapshot);
-        _ = SendInsightsIfDueAsync(snapshot);
+        return monitors;
     }
 
-    /// <summary>Mails the weekly /insights report when it is due (see <see cref="InsightsMailer"/>); failures are logged.</summary>
-    private async Task SendInsightsIfDueAsync(UsageSnapshot snapshot)
+    private void StartMonitors(IEnumerable<ProfileMonitor> monitors)
     {
-        if (_insights is null || _window is null)
+        foreach (var monitor in monitors)
+        {
+            monitor.Poller.Updated += (_, snapshot) => OnUsageUpdated(monitor, snapshot);
+            monitor.Poller.Failed += (_, failure) => OnUsageFailed(monitor, failure);
+            monitor.Poller.Start();
+        }
+    }
+
+    private static void StopMonitors(IEnumerable<ProfileMonitor> monitors)
+    {
+        foreach (var monitor in monitors)
+        {
+            monitor.Dispose();
+        }
+    }
+
+    /// <summary>"RC-Tech: message" when there are several profiles, so the log says whose poll it was.</summary>
+    private string ForProfile(ProfileMonitor monitor, string message) =>
+        _monitors.Count > 1 ? $"{monitor.Profile.Name}: {message}" : message;
+
+    private void OnUsageUpdated(ProfileMonitor monitor, UsageSnapshot snapshot)
+    {
+        // Comparing with the previous snapshot logs a disappearing line once, not on every poll.
+        var gone = UsageSnapshot.DisappearedBuckets(monitor.State.Latest, snapshot);
+        if (gone.Count > 0)
+        {
+            _logger?.Log(ForProfile(monitor, $"Usage line(s) no longer in /usage output: {string.Join(", ", gone)}."), detail: snapshot.RawText);
+        }
+
+        monitor.History.Append(snapshot);
+        monitor.State.SetSnapshot(snapshot, monitor.History.Samples);
+        _tray?.Update();
+        _ = SendInsightsIfDueAsync(monitor, snapshot);
+    }
+
+    /// <summary>
+    /// Mails the profile's weekly /insights report when its week has reset (see <see cref="InsightsMailer"/>), to the
+    /// profile's own address; failures are logged.
+    /// </summary>
+    private async Task SendInsightsIfDueAsync(ProfileMonitor monitor, UsageSnapshot snapshot)
+    {
+        if (_window is null)
         {
             return;
         }
 
-        var settings = _window.Settings;
+        var profiles = _profiles;
+        var (email, sentFor) = _window.Settings.InsightsFor(monitor.Profile, profiles);
         try
         {
-            if (await _insights.SendIfDueAsync(snapshot, settings.InsightsEmail, settings.InsightsSentFor) is { } reset)
+            if (await monitor.Insights.SendIfDueAsync(snapshot, email, sentFor) is { } reset)
             {
-                _window.SetInsightsSentFor(reset);
-                _logger?.Log($"Mailed the weekly insights report to {settings.InsightsEmail}.");
+                _window.SetInsightsSentFor(monitor.Profile, profiles, reset);
+                _logger?.Log(ForProfile(monitor, $"Mailed the weekly insights report to {email}."));
             }
         }
         catch (InsightsException ex)
         {
-            _logger?.Log("Could not mail the weekly insights report.", ex, ex.RawOutput);
+            _logger?.Log(ForProfile(monitor, "Could not mail the weekly insights report."), ex, ex.RawOutput);
         }
         catch (OperationCanceledException)
         {
-            // Shutting down.
+            // Shutting down, or the profile was removed.
         }
     }
 
-    private void OnUsageFailed(object? sender, UsagePollFailure failure)
+    private void OnUsageFailed(ProfileMonitor monitor, UsagePollFailure failure)
     {
-        _logger?.Log(failure.Message, failure.Error, failure.RawText);
-        UsageState.SetFailure(failure);
-        _tray?.Update(UsageState.Latest, hasError: true);
+        _logger?.Log(ForProfile(monitor, failure.Message), failure.Error, failure.RawText);
+        monitor.State.SetFailure(failure);
+        _tray?.Update();
     }
 
     private async Task RefreshNowAsync()
     {
-        if (_poller is null)
-        {
-            return;
-        }
-
         _tray?.SetRefreshing(true);
         try
         {
-            await _poller.RefreshNowAsync();
+            await Task.WhenAll(_monitors.Select(m => m.Poller.RefreshNowAsync()));
         }
         finally
         {
@@ -326,26 +378,27 @@ public partial class App : Application, IDisposable
     }
 
     /// <summary>
-    /// Scans the projects root off the UI thread; the menus show "Scanning…" until it finishes. The result is dropped
-    /// if the root changed meanwhile (a scan of the new root is already running then).
+    /// Scans the projects folders off the UI thread; the menus show "Scanning…" until it finishes. The result is
+    /// dropped if the folders changed or a rescan started meanwhile (a newer scan is running then).
     /// </summary>
     private async Task ScanProjectsAsync(ProjectCatalog catalog)
     {
-        string root = catalog.Root;
-        IReadOnlyList<ClaudeProject> found;
-        try
-        {
-            found = await Task.Run(() => ProjectScanner.Scan(root));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            _logger?.Log($"Could not scan {root} for projects.", ex);
-            found = [];
-        }
+        int generation = catalog.Generation;
+        var folders = catalog.Folders;
+        var found = await Task.Run(() => folders.Select(f => (f, Scan(f.Path))).ToList());
+        catalog.SetResults(generation, found);
 
-        if (string.Equals(catalog.Root, root, StringComparison.Ordinal))
+        IReadOnlyList<ClaudeProject> Scan(string root)
         {
-            catalog.SetProjects(found);
+            try
+            {
+                return ProjectScanner.Scan(root);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                _logger?.Log($"Could not scan {root} for projects.", ex);
+                return [];
+            }
         }
     }
 
@@ -386,7 +439,10 @@ public partial class App : Application, IDisposable
         if (_settingsWindow is null)
         {
             // On top of the widget when the widget stays on top.
-            _settingsWindow = new SettingsWindow(_window.Settings) { Topmost = _window.Topmost };
+            _settingsWindow = new SettingsWindow(_window.Settings, _profiles, () => ProfileDiscovery.Discover(ClaudeProfile.Home))
+            {
+                Topmost = _window.Topmost,
+            };
             _settingsWindow.Saved += (_, settings) => ApplySettings(settings);
             _settingsWindow.Closed += (_, _) => _settingsWindow = null;
             _settingsWindow.Show();
@@ -404,10 +460,17 @@ public partial class App : Application, IDisposable
         }
 
         var previous = _window.Settings;
+        var previousProfiles = _profiles;
 
         // The form was filled when the window opened; a report mailed, or the widget shown or hidden, since then
         // must not be forgotten.
-        settings = settings with { InsightsSentFor = previous.InsightsSentFor, WindowOpen = previous.WindowOpen };
+        settings = settings with
+        {
+            WindowOpen = previous.WindowOpen,
+            ProfileInsights = settings.ProfileInsights?
+                .Select(i => i with { SentFor = previous.InsightsFor(new ClaudeProfile("", i.ConfigDir), previousProfiles).SentFor })
+                .ToList(),
+        };
         if (_startup is not null && settings.StartWithWindows is bool wanted && wanted != _startup.IsEnabled)
         {
             try
@@ -425,29 +488,52 @@ public partial class App : Application, IDisposable
 
         _window.ApplySettings(settings);
 
-        if (_usageSource is not null && !string.Equals(previous.ClaudePath, settings.ClaudePath, StringComparison.Ordinal))
+        var profiles = ProfileDiscovery.Resolve(settings.Profiles, ClaudeProfile.Home);
+        if (!SettingsForm.SameProfiles(profiles, previousProfiles))
         {
-            _usageSource.ClaudePathOverride = settings.ClaudePath;
-            if (_insightsSource is not null)
+            // New monitors poll straight away, so the claude path and interval below need no extra care.
+            StopMonitors(_monitors);
+            _profiles = profiles;
+            _monitors = CreateMonitors(profiles, settings);
+            List<ProfileUsage> usages = [.. _monitors.Select(m => m.Usage)];
+            _viewModel?.SetProfiles(usages);
+            _tray?.SetProfiles(usages);
+            StartMonitors(_monitors);
+        }
+        else
+        {
+            if (!string.Equals(previous.ClaudePath, settings.ClaudePath, StringComparison.Ordinal))
             {
-                _insightsSource.ClaudePathOverride = settings.ClaudePath;
+                foreach (var monitor in _monitors)
+                {
+                    monitor.ClaudePath = settings.ClaudePath;
+                }
+
+                _ = RefreshNowAsync();
             }
 
-            _ = RefreshNowAsync();
+            if (previous.EffectiveRefreshInterval != settings.EffectiveRefreshInterval)
+            {
+                foreach (var monitor in _monitors)
+                {
+                    monitor.Poller.Interval = settings.EffectiveRefreshInterval;
+                }
+            }
         }
 
-        if (_poller is not null && previous.EffectiveRefreshInterval != settings.EffectiveRefreshInterval)
-        {
-            _poller.Interval = settings.EffectiveRefreshInterval;
-        }
-
+        var folders = settings.EffectiveProjectFolders(profiles);
         if (_projects is not null
-            && !string.Equals(_projects.Root, settings.EffectiveProjectsRoot, StringComparison.OrdinalIgnoreCase))
+            && (!SettingsForm.SameProfiles(_projects.Profiles, profiles) || !SameFolders(_projects.Folders, folders)))
         {
-            _projects.BeginScan(settings.EffectiveProjectsRoot);
+            _projects.Reconfigure(profiles, folders);
             _ = ScanProjectsAsync(_projects);
         }
     }
+
+    private static bool SameFolders(IReadOnlyList<ProjectFolder> a, IReadOnlyList<ProjectFolder> b) =>
+        a.Count == b.Count
+        && a.Zip(b).All(p => ClaudeProfile.SamePath(p.First.Path, p.Second.Path)
+            && string.Equals(p.First.ConfigDir, p.Second.ConfigDir, StringComparison.OrdinalIgnoreCase));
 
     private void ShowWindow() => _window?.ShowAndActivate();
 

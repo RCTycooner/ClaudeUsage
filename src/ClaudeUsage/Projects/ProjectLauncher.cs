@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Usage;
 
 namespace ClaudeUsage.Projects;
@@ -11,7 +12,9 @@ public static class ProjectLauncher
     /// parent still gives PowerShell its own console, and the environment can drop the variables of a Claude Code
     /// session the widget was started from; otherwise the new claude thinks it is nested and stops saving transcripts.
     /// </summary>
-    public static ProcessStartInfo CreateStartInfo(string directory)
+    /// <param name="directory">The project folder.</param>
+    /// <param name="profile">The profile claude starts with (its CLAUDE_CONFIG_DIR); null keeps the inherited one.</param>
+    public static ProcessStartInfo CreateStartInfo(string directory, ClaudeProfile? profile = null)
     {
         var psi = new ProcessStartInfo("powershell.exe", "-NoExit -Command claude")
         {
@@ -19,12 +22,13 @@ public static class ProjectLauncher
             UseShellExecute = false,
         };
         ClaudeCliUsageSource.RemoveSessionVariables(psi.Environment);
+        profile?.ApplyTo(psi.Environment);
         return psi;
     }
 
     /// <exception cref="System.ComponentModel.Win32Exception">PowerShell could not be started.</exception>
     public static void Open(ClaudeProject project)
     {
-        using var _ = Process.Start(CreateStartInfo(project.Directory));
+        using var _ = Process.Start(CreateStartInfo(project.Directory, project.Profile));
     }
 }

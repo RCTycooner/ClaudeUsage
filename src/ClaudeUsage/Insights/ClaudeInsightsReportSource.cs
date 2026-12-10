@@ -1,4 +1,5 @@
 using System.IO;
+using ClaudeUsage.Profiles;
 using ClaudeUsage.Usage;
 
 namespace ClaudeUsage.Insights;
@@ -25,13 +26,16 @@ public sealed class ClaudeInsightsReportSource : IInsightsReportSource
     private static readonly string[] s_arguments = ["-p", "/insights", "--no-session-persistence", "--strict-mcp-config"];
 
     private readonly string _workingDirectory;
+    private readonly ClaudeProfile? _profile;
     private volatile string? _claudePathOverride;
 
     /// <param name="workingDirectory">Folder to run in (the app's data folder, so no project config is picked up).</param>
     /// <param name="claudePathOverride">Explicit path to claude.exe (or claude.cmd) from settings, or null.</param>
-    public ClaudeInsightsReportSource(string workingDirectory, string? claudePathOverride)
+    /// <param name="profile">The profile whose sessions the report covers; null keeps the inherited CLAUDE_CONFIG_DIR.</param>
+    public ClaudeInsightsReportSource(string workingDirectory, string? claudePathOverride, ClaudeProfile? profile = null)
     {
         _workingDirectory = workingDirectory;
+        _profile = profile;
         _claudePathOverride = claudePathOverride;
     }
 
@@ -42,13 +46,16 @@ public sealed class ClaudeInsightsReportSource : IInsightsReportSource
         set => _claudePathOverride = value;
     }
 
-    /// <summary><c>%CLAUDE_CONFIG_DIR%\usage-data</c>, or <c>%USERPROFILE%\.claude\usage-data</c> by default.</summary>
-    public static string ReportFolder =>
-        Path.Combine(
-            Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } configDir
+    /// <summary>
+    /// <c>usage-data</c> in the profile's config folder; without a profile, in <c>%CLAUDE_CONFIG_DIR%</c> or else
+    /// <c>%USERPROFILE%\.claude</c>.
+    /// </summary>
+    public string ReportFolder => Path.Combine(
+        _profile?.ConfigDir
+            ?? (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } configDir
                 ? configDir
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"),
-            "usage-data");
+                : ClaudeProfile.DefaultConfigDir),
+        "usage-data");
 
     public async Task<string> CreateReportAsync(CancellationToken cancellationToken)
     {
@@ -60,7 +67,7 @@ public sealed class ClaudeInsightsReportSource : IInsightsReportSource
         ClaudeRunResult run;
         try
         {
-            run = await ClaudeCliUsageSource.RunAsync(exe, _workingDirectory, s_arguments, s_timeout, cancellationToken)
+            run = await ClaudeCliUsageSource.RunAsync(exe, _workingDirectory, s_arguments, s_timeout, cancellationToken, _profile)
                 .ConfigureAwait(false);
         }
         catch (UsageSourceException ex)

@@ -117,7 +117,7 @@ public sealed class LimitForecastTests
     [Fact]
     public void Row_shows_time_to_full_in_red_when_it_comes_before_the_reset()
     {
-        var row = new BucketRow("Session", Palette.SessionSeries);
+        var row = new BucketRow("Session", Palette.ProfileColor(0));
 
         row.Update(new UsageBucket(60, s_now.AddHours(3)), s_now, new LimitEstimate(s_now.AddHours(2), null));
 
@@ -129,7 +129,7 @@ public sealed class LimitForecastTests
     [Fact]
     public void Row_shows_percent_at_reset_muted_when_the_reset_comes_first()
     {
-        var row = new BucketRow("Week", Palette.WeekSeries);
+        var row = new BucketRow("Week", Palette.ProfileColor(0));
 
         row.Update(new UsageBucket(40, s_now.AddDays(2)), s_now, new LimitEstimate(null, 60));
 
@@ -144,7 +144,7 @@ public sealed class LimitForecastTests
     [Fact]
     public void Row_without_reset_time_shows_time_to_full_muted()
     {
-        var row = new BucketRow("Fable week", Palette.ModelSeries);
+        var row = new BucketRow("Fable week", Palette.ProfileColor(0));
 
         row.Update(new UsageBucket(40, null), s_now, new LimitEstimate(s_now.AddDays(6), null));
 

@@ -114,6 +114,16 @@ public sealed class ClaudeCliUsageSourceTests
     }
 
     [Fact]
+    public void SanitizeEnvironment_points_the_run_at_the_profile_config_folder()
+    {
+        var env = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["CLAUDE_CONFIG_DIR"] = @"C:\inherited" };
+
+        ClaudeCliUsageSource.SanitizeEnvironment(env, new ClaudeUsage.Profiles.ClaudeProfile("B", @"C:\Users\me\.claude-B"));
+
+        Assert.Equal(@"C:\Users\me\.claude-B", env["CLAUDE_CONFIG_DIR"]);
+    }
+
+    [Fact]
     public void SanitizeEnvironment_removes_credentials_that_override_the_claude_ai_login()
     {
         // A user-level CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) or API key takes precedence over the /login

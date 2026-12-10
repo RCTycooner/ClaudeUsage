@@ -13,6 +13,8 @@
     <SolidColorBrush x:Key="ThumbHover" Color="#FF64646F" />
     <SolidColorBrush x:Key="ErrorText" Color="#FFF87171" />
 
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
     <!-- Icon button (Segoe MDL2 glyph). Clickable inside a WindowChrome caption too. -->
     <Style x:Key="HeaderButton" TargetType="ButtonBase">
         <Setter Property="Width" Value="28" />

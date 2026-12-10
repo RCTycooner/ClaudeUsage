@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using ClaudeUsage.Profiles;
 
 namespace ClaudeUsage.Usage;
 
@@ -35,13 +36,16 @@ public sealed class ClaudeCliUsageSource : IUsageSource
     private static readonly string[] s_sessionFragments = ["SESSION", "MESSAGING", "SSE_PORT", "AGENT", "CHILD", "ENTRYPOINT"];
 
     private readonly string _workingDirectory;
+    private readonly ClaudeProfile? _profile;
     private volatile string? _claudePathOverride;
 
     /// <param name="workingDirectory">Folder to run in (the app's data folder, so no project config is picked up).</param>
     /// <param name="claudePathOverride">Explicit path to claude.exe (or claude.cmd) from settings, or null.</param>
-    public ClaudeCliUsageSource(string workingDirectory, string? claudePathOverride)
+    /// <param name="profile">The profile (login) to report on; null keeps whatever CLAUDE_CONFIG_DIR the app inherited.</param>
+    public ClaudeCliUsageSource(string workingDirectory, string? claudePathOverride, ClaudeProfile? profile = null)
     {
         _workingDirectory = workingDirectory;
+        _profile = profile;
         _claudePathOverride = claudePathOverride;
     }
 
@@ -58,7 +62,7 @@ public sealed class ClaudeCliUsageSource : IUsageSource
             ?? throw new UsageSourceException(
                 $"{ExeName} not found (checked settings 'claudePath', PATH, %USERPROFILE%\\.local\\bin and %APPDATA%\\npm).");
 
-        var (exitCode, stdout, stderr) = await RunAsync(exe, _workingDirectory, s_arguments, s_timeout, cancellationToken)
+        var (exitCode, stdout, stderr) = await RunAsync(exe, _workingDirectory, s_arguments, s_timeout, cancellationToken, _profile)
             .ConfigureAwait(false);
         if (exitCode != 0 && string.IsNullOrWhiteSpace(stdout))
         {
@@ -75,12 +79,14 @@ public sealed class ClaudeCliUsageSource : IUsageSource
     /// returns its exit code and output (a nonzero exit is not an error here). Throws <see cref="UsageSourceException"/>
     /// when it cannot start or runs past <paramref name="timeout"/> (the process tree is killed then).
     /// </summary>
+    /// <param name="profile">Points the run at this profile's config folder; null keeps the inherited one.</param>
     public static async Task<ClaudeRunResult> RunAsync(
-        string exe, string workingDirectory, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
+        string exe, string workingDirectory, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken,
+        ClaudeProfile? profile = null)
     {
         Directory.CreateDirectory(workingDirectory);
         var psi = CreateStartInfo(exe, workingDirectory, arguments);
-        SanitizeEnvironment(psi.Environment);
+        SanitizeEnvironment(psi.Environment, profile);
 
         using var process = new Process { StartInfo = psi };
         try
@@ -170,9 +176,10 @@ public sealed class ClaudeCliUsageSource : IUsageSource
 
     /// <summary>
     /// <see cref="RemoveSessionVariables"/>, plus removing credentials that override the claude.ai login and
-    /// disabling the auto-updater for these short-lived runs.
+    /// disabling the auto-updater for these short-lived runs; with <paramref name="profile"/>, pointing the run at its
+    /// config folder.
     /// </summary>
-    public static void SanitizeEnvironment(IDictionary<string, string?> environment)
+    public static void SanitizeEnvironment(IDictionary<string, string?> environment, ClaudeProfile? profile = null)
     {
         RemoveSessionVariables(environment);
         foreach (var name in environment.Keys.ToList())
@@ -184,6 +191,7 @@ public sealed class ClaudeCliUsageSource : IUsageSource
         }
 
         environment["DISABLE_AUTOUPDATER"] = "1";
+        profile?.ApplyTo(environment);
     }
 
     /// <summary>

@@ -5,8 +5,9 @@ using ClaudeUsage.Storage;
 namespace ClaudeUsage.UI;
 
 /// <summary>
-/// View model of the history window: the samples and clock of <see cref="MainViewModel"/> plus a pan/zoom
-/// <see cref="ChartViewport"/>. The extent runs from the oldest sample (or a week back, whichever is earlier) to now.
+/// View model of the history window: the series and clock of <see cref="MainViewModel"/> plus a pan/zoom
+/// <see cref="ChartViewport"/>. The extent runs from the oldest sample of any profile (or a week back, whichever is
+/// earlier) to now.
 /// The scroll bar works in hours from the start of the extent.
 /// </summary>
 public sealed class HistoryViewModel : ObservableObject
@@ -28,10 +29,12 @@ public sealed class HistoryViewModel : ObservableObject
         _main.PropertyChanged += OnMainChanged;
     }
 
-    public IReadOnlyList<UsageSample> Samples => _main.Samples;
+    public IReadOnlyList<ChartSeries> Series => _main.Series;
 
-    /// <summary>The widget's rows double as the legend (colour swatch and the current model name).</summary>
-    public IReadOnlyList<BucketRow> Legend => _main.Rows;
+    /// <summary>The widget's sections double as the legend (profile colour, line styles and the current model name).</summary>
+    public IReadOnlyList<ProfileSection> Legend => _main.Sections;
+
+    public bool ShowLegendNames => _main.ShowSectionHeaders;
 
     public DateTimeOffset ViewEnd => _viewport.End;
 
@@ -97,12 +100,18 @@ public sealed class HistoryViewModel : ObservableObject
 
     private void OnMainChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.Samples))
+        if (e.PropertyName == nameof(MainViewModel.Series))
         {
-            Raise(nameof(Samples));
+            Raise(nameof(Series));
         }
 
-        if (e.PropertyName is nameof(MainViewModel.Samples) or nameof(MainViewModel.Now))
+        if (e.PropertyName == nameof(MainViewModel.Sections))
+        {
+            Raise(nameof(Legend));
+            Raise(nameof(ShowLegendNames));
+        }
+
+        if (e.PropertyName is nameof(MainViewModel.Series) or nameof(MainViewModel.Now))
         {
             var (start, end) = Extent();
             Update(() => _viewport.SetExtent(start, end));
@@ -113,9 +122,12 @@ public sealed class HistoryViewModel : ObservableObject
     {
         var end = _main.Now == default ? DateTimeOffset.Now : _main.Now;
         var start = end - InitialSpan;
-        if (_main.Samples is [var first, ..] && first.Taken < start)
+        foreach (var series in _main.Series)
         {
-            start = first.Taken;
+            if (series.Samples is [var first, ..] && first.Taken < start)
+            {
+                start = first.Taken;
+            }
         }
 
         return (start, end);
