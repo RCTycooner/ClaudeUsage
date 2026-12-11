@@ -82,6 +82,54 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
+    public void Session_row_is_hidden_when_the_plan_has_no_session_limit()
+    {
+        var state = new UsageState();
+        var vm = new MainViewModel(state, () => s_now);
+        Assert.True(vm.Sections[0].Session.IsVisible); // no data yet: assume a session limit
+
+        state.SetSnapshot(Snapshot(3, 17, 20) with { Session = null }, []);
+
+        Assert.False(vm.Sections[0].Session.IsVisible);
+        Assert.True(vm.Sections[0].Week.IsVisible);
+        Assert.True(vm.Sections[0].ModelWeek.IsVisible);
+    }
+
+    [Fact]
+    public void Session_is_shown_unless_a_snapshot_lacks_it()
+    {
+        Assert.True(UsageSnapshot.ShowsSession(null));
+        Assert.True(UsageSnapshot.ShowsSession(Snapshot(3, 17, 20)));
+        Assert.False(UsageSnapshot.ShowsSession(Snapshot(3, 17, 20) with { Session = null }));
+    }
+
+    [Fact]
+    public void Session_row_shows_again_when_the_session_line_returns()
+    {
+        var state = new UsageState();
+        var vm = new MainViewModel(state, () => s_now);
+        state.SetSnapshot(Snapshot(3, 17, 20) with { Session = null }, []);
+
+        state.SetSnapshot(Snapshot(5, 17, 20), []);
+
+        Assert.True(vm.Sections[0].Session.IsVisible);
+        Assert.Equal("5 %", vm.Sections[0].Session.PercentText);
+    }
+
+    [Fact]
+    public void Missing_week_rows_stay_visible()
+    {
+        var state = new UsageState();
+        var vm = new MainViewModel(state, () => s_now);
+
+        state.SetSnapshot(Snapshot(3, 17, null) with { Week = null }, []);
+
+        Assert.True(vm.Sections[0].Week.IsVisible);
+        Assert.True(vm.Sections[0].ModelWeek.IsVisible);
+        Assert.True(vm.Sections[0].Session.IsVisible);
+    }
+
+    [Fact]
     public void Model_row_is_labelled_with_the_model_name()
     {
         var state = new UsageState();

@@ -27,6 +27,47 @@ public sealed class UsageOutputParserTests
         Assert.Equal("Fable week", snapshot.ModelWeekLabel);
     }
 
+    [Fact]
+    public void Parses_lines_with_elapsed_segments_before_the_reset()
+    {
+        // Format from Dec 2026: "· 2h 58m of 5h ·" / "· day 6 of 7 ·" between the percentage and the reset.
+        var now = new DateTimeOffset(2026, 12, 11, 16, 8, 0, TimeSpan.FromHours(1));
+        var text =
+            "You are currently using your subscription to power your Claude Code usage\n\n" +
+            "Current session: 100% used · 2h 58m of 5h · resets Dec 11, 6:10pm (Europe/Brussels)\n" +
+            "Current week (all models): 68% used · day 6 of 7 · resets Dec 13, 12am (Europe/Brussels)\n" +
+            "Current week (Fable): 31% used · resets Dec 13, 12am (Europe/Brussels)\n";
+
+        var snapshot = UsageOutputParser.Parse(text, now);
+
+        var cet = TimeSpan.FromHours(1);
+        Assert.Equal(new UsageBucket(100, new DateTimeOffset(2026, 12, 11, 18, 10, 0, cet)), snapshot.Session);
+        Assert.Equal(new UsageBucket(68, new DateTimeOffset(2026, 12, 13, 0, 0, 0, cet)), snapshot.Week);
+        Assert.Equal(new UsageBucket(31, new DateTimeOffset(2026, 12, 13, 0, 0, 0, cet)), snapshot.ModelWeek);
+    }
+
+    [Fact]
+    public void Extra_segment_without_a_reset_still_gives_the_percentage()
+    {
+        var snapshot = UsageOutputParser.Parse("Current week (all models): 68% used · day 6 of 7\n", s_now);
+
+        Assert.Equal(new UsageBucket(68, null), snapshot.Week);
+    }
+
+    [Fact]
+    public void Output_without_a_session_line_has_no_session_bucket()
+    {
+        // A plan without a 5-hour limit (ultra) has no "Current session" line.
+        var snapshot = UsageOutputParser.Parse(
+            "Current week (all models): 4% used · day 1 of 7 · resets Dec 18, 4pm (Europe/Brussels)\n" +
+            "Current week (Fable): 3% used · resets Dec 18, 4pm (Europe/Brussels)\n",
+            s_now);
+
+        Assert.Null(snapshot.Session);
+        Assert.Equal(4, snapshot.Week!.Percent);
+        Assert.Equal(3, snapshot.ModelWeek!.Percent);
+    }
+
     [Theory]
     [InlineData("Opus", "Opus week")]
     [InlineData("Fable 5.1", "Fable 5.1 week")]

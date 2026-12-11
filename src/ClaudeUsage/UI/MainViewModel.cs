@@ -47,12 +47,16 @@ public sealed class BucketRow(string label, Brush swatch, UsageKind kind = Usage
     private string _countdown = "";
     private string _forecast = "";
     private Brush _forecastBrush = Palette.TextMuted;
+    private bool _isVisible = true;
 
     /// <summary>Row label; the per-model row follows the model name in the latest snapshot ("Fable week").</summary>
     public string Label { get => _label; set => Set(ref _label, value); }
 
     /// <summary>Series colour; the swatch makes the rows double as the chart legend.</summary>
     public Brush Swatch { get; } = swatch;
+
+    /// <summary>False hides the row (the session row on a plan without a session limit).</summary>
+    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
 
     /// <summary>Dash pattern of the swatch line, as the chart draws this bucket; null for solid.</summary>
     public DoubleCollection? SwatchDash { get; } = Palette.DashFor(kind);
@@ -155,6 +159,7 @@ public sealed class ProfileSection : ObservableObject
     internal void Refresh(DateTimeOffset now)
     {
         var latest = State.Latest;
+        Session.IsVisible = UsageSnapshot.ShowsSession(latest);
         Session.Update(latest?.Session, now, LimitForecast.Session(latest?.Session, now));
         Week.Update(latest?.Week, now, LimitForecast.Weekly(latest?.Week, Recent, s => s.Week, now));
         ModelWeek.Update(latest?.ModelWeek, now, LimitForecast.Weekly(latest?.ModelWeek, Recent, s => s.ModelWeek, now));
