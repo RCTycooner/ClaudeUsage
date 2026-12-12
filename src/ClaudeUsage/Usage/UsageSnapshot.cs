@@ -18,6 +18,12 @@ public sealed record UsageSnapshot(
     /// <summary>"Fable week", "Opus week", ...; "Model week" when the name is unknown.</summary>
     public string ModelWeekLabel => ModelWeekLabelFor(ModelName);
 
+    /// <summary>
+    /// Whether to show the session bucket: yes until there is a reading, then only when the reading has a session
+    /// line. A plan without a 5-hour limit (ultra) prints no "Current session" line.
+    /// </summary>
+    public static bool ShowsSession(UsageSnapshot? snapshot) => snapshot is null || snapshot.Session is not null;
+
     public static string ModelWeekLabelFor(string? modelName) =>
         string.IsNullOrWhiteSpace(modelName) ? DefaultModelWeekLabel : modelName.Trim() + " week";
 

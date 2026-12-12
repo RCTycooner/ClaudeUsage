@@ -227,6 +227,7 @@ public sealed partial class TrayIcon : IDisposable
         {
             var snapshot = profile.State.Latest;
             session.Text = UsageText.MenuLine("Session", snapshot?.Session, now);
+            session.Visible = UsageSnapshot.ShowsSession(snapshot);
             week.Text = UsageText.MenuLine("Week", snapshot?.Week, now);
             model.Text = UsageText.MenuLine(snapshot?.ModelWeekLabel ?? UsageSnapshot.DefaultModelWeekLabel, snapshot?.ModelWeek, now);
         }

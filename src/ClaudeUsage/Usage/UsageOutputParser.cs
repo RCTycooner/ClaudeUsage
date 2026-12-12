@@ -191,8 +191,11 @@ public static partial class UsageOutputParser
 
     // "Current session: 3% used · resets Oct 19, 2am (Europe/Brussels)"; the reset part and zone are optional.
     // Week lines carry a model in parentheses: "Current week (all models)", "Current week (Fable)", ...
+    // Other "· ..." segments before the reset are skipped: "100% used · 2h 58m of 5h · resets ...",
+    // "68% used · day 6 of 7 · resets ...".
     [GeneratedRegex(
         @"^Current\s+(?:session|week\s*\((?<model>[^)]+)\))\s*:\s*(?<pct>\d+)\s*%\s*used" +
+        @"(?:\s*[·•](?!\s*resets?\b)[^·•]+)*" +
         @"(?:\s*[·•,\-]?\s*resets?\s+(?<when>.+?)(?:\s*\((?<tz>[^()]+)\))?)?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LineRegex();
